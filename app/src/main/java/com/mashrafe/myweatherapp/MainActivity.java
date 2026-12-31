@@ -5,12 +5,14 @@ import android.graphics.*;import android.graphics.drawable.GradientDrawable;impo
 import android.net.Uri;import android.os.*;import android.text.*;import android.view.*;import android.widget.*;
 import org.json.*;import java.net.URLEncoder;import java.text.SimpleDateFormat;import java.util.*;
 
-/** My Weather App v1.1 — premium redesign: rich gradient sky, illustrated
+/** My Weather App v1.2 — back goes to the previous page, exit only from Home.
+ *  v1.1 premium redesign: rich gradient sky, illustrated
  *  Canvas hero (sun/moon, clouds, rain, mountains), glass cards, coloured
  *  icon circles and a floating pill bottom nav. All v1.0 features, data
  *  sources (Open-Meteo / USGS) and the update system are unchanged. */
 public class MainActivity extends Activity{
  SharedPreferences p; LinearLayout root,content; int page=0;
+ ArrayDeque<Integer> backStack=new ArrayDeque<>(); // pages visited, for Back
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
  JSONObject weather,quake; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  String[] tabIcons={"🏠","📅","⚠️","📍","⚙️"};
@@ -81,6 +83,16 @@ public class MainActivity extends Activity{
   else if(p.getBoolean("autoupd",true))new Handler().postDelayed(()->UpdateChecker.check(this,(n,v,notes,url)->{if(n)showUpdate();}),4600);
  }
  protected void onNewIntent(Intent i){super.onNewIntent(i);if(i.getBooleanExtra("open_update",false))showUpdate();}
+ /** Go to another page, remembering where we came from so Back returns there.
+  *  Re-tapping the current page just refreshes it (no history entry). */
+ void goPage(int idx){if(idx!=page){backStack.push(page);page=idx;}showMain();}
+ /** Back: previous page first; with no history a non-Home page goes Home;
+  *  the app exits only from Home. Dialogs handle Back themselves (dismiss). */
+ public void onBackPressed(){
+  while(!backStack.isEmpty()&&backStack.peek()==page)backStack.pop();
+  if(!backStack.isEmpty()){page=backStack.pop();showMain();}
+  else if(page!=0){page=0;showMain();}
+  else super.onBackPressed();}
 
  /** Rich gradient sky behind everything, with soft glowing orbs. */
  class BgView extends View{BgView(Context c){super(c);}
@@ -138,7 +150,7 @@ public class MainActivity extends Activity{
    if(sel){item.setBackground(grad(ACCENT,ACCENT2,22));item.setElevation(dp(6));}
    TextView ic=tv(tabIcons[i],19,sel?0xFFFFFFFF:TEXT,false);ic.setGravity(Gravity.CENTER);item.addView(ic);
    TextView lb=tv(tabNames[i],11,sel?0xFFFFFFFF:MUTED,sel);lb.setGravity(Gravity.CENTER);item.addView(lb);
-   item.setClickable(true);item.setOnClickListener(v->{page=idx;showMain();});
+   item.setClickable(true);item.setOnClickListener(v->goPage(idx));
    nav.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
   root.addView(nav);setContentView(framed(root));render();}
 
@@ -165,9 +177,9 @@ public class MainActivity extends Activity{
   for(Object[]x:items){int act=(Integer)x[4];
    body.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],chevron(),v->{
     if(holder[0]!=null)holder[0].dismiss();
-    if(act<5){page=act;showMain();}
+    if(act<5){goPage(act);}
     else if(act==5)allFeatures();
-    else{page=4;showMain();toast("Developer Info নিচে আছে");}}));}
+    else{goPage(4);toast("Developer Info নিচে আছে");}}));}
   Button close=btn("বন্ধ করুন",false);close.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
   LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.setMargins(0,dp(8),0,0);body.addView(close,cp);
   holder[0]=styledDialog("☰",ACCENT,"Menu — সব Feature",body);}
@@ -180,7 +192,7 @@ public class MainActivity extends Activity{
    tile.setBackground(glass(20));tile.setPadding(dp(4),dp(12),dp(4),dp(12));tile.setElevation(dp(3));
    tile.addView(iconCircle((String)x[0],(Integer)x[1],46));
    TextView lb=tv((String)x[2],13,TEXT,true);lb.setGravity(Gravity.CENTER);lb.setPadding(0,dp(6),0,0);tile.addView(lb);
-   tile.setClickable(true);tile.setOnClickListener(v->{page=idx;showMain();});
+   tile.setClickable(true);tile.setOnClickListener(v->goPage(idx));
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(3),0,dp(3),0);rowL.addView(tile,lp);}
   l.addView(rowL);content.addView(l);}
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
@@ -234,7 +246,7 @@ public class MainActivity extends Activity{
   Object[][] feats={{"📅",0xFF8B5CF6,"Forecast","২৪ ঘণ্টা ও ৭ দিন",1},{"⚠️",0xFFEF4444,"Disaster / Earthquake","ভূমিকম্প ও Guide",2},
    {"📍",0xFF14B8A6,"Places / GPS","জায়গা বাছুন",3},{"⚙️",0xFF64748B,"Settings","Theme ও একক",4},
    {"🌡️",0xFFF97316,"Details","বাতাস, আর্দ্রতা, UV",0},{"🔔",0xFFF59E0B,"Alert","বৃষ্টি, ঝড়, বজ্রপাত",0}};
-  et.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){res.removeAllViews();String q=s.toString().toLowerCase().trim();if(q.isEmpty())return;for(Object[]f:feats)if(((String)f[2]).toLowerCase().contains(q))res.addView(row((String)f[0],(Integer)f[1],(String)f[2],(String)f[3],chevron(),v->{page=(Integer)f[4];showMain();}));}public void afterTextChanged(Editable s){}});
+  et.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){res.removeAllViews();String q=s.toString().toLowerCase().trim();if(q.isEmpty())return;for(Object[]f:feats)if(((String)f[2]).toLowerCase().contains(q))res.addView(row((String)f[0],(Integer)f[1],(String)f[2],(String)f[3],chevron(),v->goPage((Integer)f[4])));}public void afterTextChanged(Editable s){}});
   content.addView(sc);
   details();alertToggles();}
  String alertText(JSONObject c){int code=c.optInt("weather_code");double t=c.optDouble("temperature_2m"),w=c.optDouble("wind_speed_10m"),g=c.optDouble("wind_gusts_10m");
@@ -428,7 +440,7 @@ public class MainActivity extends Activity{
   for(String s:p.getString("recent","").split("\n"))if(!s.isEmpty()&&!s.equals(entry))list.add(s);
   list.add(0,entry);while(list.size()>8)list.remove(list.size()-1);
   p.edit().putString("place",name).putString("lat",""+la).putString("lon",""+lo).putString("recent",TextUtils.join("\n",list)).apply();
-  page=0;fetchAll();showMain();toast("📍 "+name);}
+  fetchAll();goPage(0);toast("📍 "+name);}
  void gps(){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},5);toast("Location permission দিন, তারপর আবার চাপুন");return;}
   LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
   try{Location loc=lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);if(loc==null)loc=lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
