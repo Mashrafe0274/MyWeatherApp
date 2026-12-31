@@ -14,7 +14,7 @@ public class MainActivity extends Activity{
  SharedPreferences p; LinearLayout root,content; int page=0;
  ArrayDeque<Integer> backStack=new ArrayDeque<>(); // pages visited, for Back
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
- JSONObject weather,quake; volatile boolean fetching=false; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
+ JSONObject weather,quake; volatile boolean fetching=false,refreshing=false,pendingRefresh=false; TextView refreshBtn,placeView; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  String[] tabIcons={"🏠","📅","⚠️","📍","⚙️"};
  String[] tabNames={"Home","Forecast","Disaster","Places","Settings"};
 
@@ -134,8 +134,8 @@ public class MainActivity extends Activity{
   ImageView iv=new ImageView(this);iv.setImageResource(R.mipmap.ic_launcher);
   LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(42),dp(42));ip.setMargins(dp(9),0,0,0);top.addView(iv,ip);
   LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);tt.setPadding(dp(9),0,0,0);
-  TextView ttl=tv("My Weather App",18,TEXT,true);ttl.setSingleLine(true);tt.addView(ttl);TextView plc=tv("📍 "+place,12,MUTED,false);plc.setSingleLine(true);plc.setEllipsize(TextUtils.TruncateAt.END);tt.addView(plc);top.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
-  TextView rf=iconCircle("↻",ACCENT2,42);rf.setClickable(true);rf.setOnClickListener(v->{fetchAll();toast("Update হচ্ছে…");});top.addView(rf);
+  TextView ttl=tv("My Weather App",18,TEXT,true);ttl.setSingleLine(true);tt.addView(ttl);placeView=tv("📍 "+place,12,MUTED,false);TextView plc=placeView;plc.setSingleLine(true);plc.setEllipsize(TextUtils.TruncateAt.END);tt.addView(plc);top.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
+  refreshBtn=iconCircle(refreshing?"⏳":"↻",ACCENT2,42);refreshBtn.setClickable(true);refreshBtn.setOnClickListener(v->manualRefresh());top.addView(refreshBtn);
   root.addView(top);
   ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);
   content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(0,dp(6),0,dp(18));sv.addView(content);
@@ -227,8 +227,8 @@ public class MainActivity extends Activity{
     TextView rn=chip("🌧️ "+d.optJSONArray("precipitation_probability_max").optInt(0)+"%",0x66000000,0xFFFFFFFF);
     LinearLayout.LayoutParams lp2=new LinearLayout.LayoutParams(-2,-2);lp2.setMargins(dp(6),0,0,0);chips.addView(rn,lp2);}
    ov.addView(chips);
-   if(offline){TextView off=tv("⚠️ Offline — শেষ save করা তথ্য ("+new SimpleDateFormat("dd MMM, h:mm a",Locale.ENGLISH).format(new Date(fetchedAt))+")",12,0xFFFFE082,true);
-    off.setPadding(0,dp(8),0,0);ov.addView(off);}}
+   TextView upd=tv(refreshing?"↻ Update হচ্ছে… নতুন তথ্য আসছে":offline?"⚠️ Offline — শেষ save করা তথ্য ("+fmtTime(fetchedAt)+")":"🕐 Updated: "+fmtTime(fetchedAt),12,refreshing?0xFFA7F3D0:offline?0xFFFFE082:0xFFE0F2FE,true);
+   upd.setPadding(0,dp(8),0,0);ov.addView(upd);}
   hero.addView(ov,new FrameLayout.LayoutParams(-1,-1));
   content.addView(hero);tiles();
   int bdq=bdQuakeCount();
@@ -279,8 +279,9 @@ public class MainActivity extends Activity{
   String sunrise="—",sunset="—",uv="—";
   if(d!=null&&d.optJSONArray("sunrise")!=null){sunrise=timeOnly(d.optJSONArray("sunrise").optString(0));sunset=timeOnly(d.optJSONArray("sunset").optString(0));uv=""+Math.round(d.optJSONArray("uv_index_max").optDouble(0));}
   Object[][] tiles={
-   {"💨",0xFF0EA5E9,"বাতাস",Math.round(c.optDouble("wind_speed_10m"))+" km/h"},
-   {"🧭",0xFF14B8A6,"দিক / ঝোড়ো",windDir(c.optDouble("wind_direction_10m"))+" • "+Math.round(c.optDouble("wind_gusts_10m"))+" km/h"},
+   {"💨",0xFF0EA5E9,"বাতাস (গড় গতি)",Math.round(c.optDouble("wind_speed_10m"))+" km/h"},
+   {"🧭",0xFF14B8A6,"বাতাসের দিক",windDir(c.optDouble("wind_direction_10m"))},
+   {"🌬️",0xFF0891B2,"ঝোড়ো হাওয়া (Gust)",Math.round(c.optDouble("wind_gusts_10m"))+" km/h"},
    {"💧",0xFF2563EB,"আর্দ্রতা",c.optInt("relative_humidity_2m")+"%"},
    {"🌧️",0xFF0284C7,"বৃষ্টি এখন",c.optDouble("precipitation")+" mm"},
    {"🌡️",0xFF7C3AED,"বায়ুচাপ",Math.round(c.optDouble("pressure_msl"))+" hPa"},
@@ -298,7 +299,8 @@ public class MainActivity extends Activity{
     r.addView(metricTile((String)x[0],(Integer)x[1],(String)x[2],(String)x[3]),lp);}
    l.addView(r);}
   content.addView(l);}
- String timeOnly(String s){int i=s.indexOf('T');return i>=0?s.substring(i+1):s;}
+ String fmtTime(long t){return t<=0?"—":new SimpleDateFormat("h:mm a",Locale.ENGLISH).format(new Date(t));}
+ String timeOnly(String s){try{int i=s.indexOf('T');String t=i>=0?s.substring(i+1):s;String[]a=t.split(":");int h=Integer.parseInt(a[0]),m=Integer.parseInt(a[1].substring(0,2));String ap=h>=12?"pm":"am";int h12=h%12;if(h12==0)h12=12;return h12+":"+String.format(Locale.ENGLISH,"%02d",m)+" "+ap;}catch(Exception e){return s;}}
  void alertToggles(){LinearLayout l=card();l.addView(sectionHead("🔔",0xFFF59E0B,"Alert চালু/বন্ধ","যে Alert চান শুধু সেটাই রাখুন"));
   Object[][] a={{"rain","🌧️",0xFF0284C7,"বৃষ্টি","ভারী বৃষ্টির সম্ভাবনা হলে"},
    {"storm","🌪️",0xFF7C3AED,"ঝড়","প্রবল বাতাস হলে"},
@@ -321,7 +323,7 @@ public class MainActivity extends Activity{
    String now=new SimpleDateFormat("yyyy-MM-dd'T'HH",Locale.ENGLISH).format(new Date());int start=0;
    for(int i=0;i<times.length();i++)if(times.optString(i).startsWith(now)){start=i;break;}
    final double[] vals=new double[24];final String[] labs=new String[24];
-   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);String tt=timeOnly(times.optString(start+i));labs[i]=tt.length()>=2?tt.substring(0,2):tt;}
+   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);String tt=timeOnly(times.optString(start+i));labs[i]=tt.replace(":00 ","");}
    LinearLayout graphBox=new LinearLayout(this);graphBox.setOrientation(LinearLayout.VERTICAL);
    graphBox.setBackground(glass(20));graphBox.setPadding(dp(8),dp(8),dp(8),dp(4));
    LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,-2);gp.setMargins(0,dp(10),0,dp(6));graphBox.setLayoutParams(gp);
@@ -559,18 +561,31 @@ public class MainActivity extends Activity{
    a.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],b,null));}
   content.addView(a);}
 
- void fetchAll(){if(fetching)return;fetching=true;new Thread(()->{try{
+ void manualRefresh(){if(fetching){pendingRefresh=true;toast("Update হচ্ছে… শেষ হলেই আবার নতুন তথ্য আনব");return;}
+  refreshing=true;if(refreshBtn!=null){refreshBtn.setText("⏳");refreshBtn.setAlpha(0.65f);}
+  if(placeView!=null)placeView.setText("↻ Update হচ্ছে…");
+  toast("↻ নতুন আবহাওয়া আনা হচ্ছে…");render();fetchAll(true);}
+ void fetchAll(){fetchAll(false);}
+ void fetchAll(boolean force){if(fetching){if(force)pendingRefresh=true;return;}fetching=true;final boolean manual=force;
+  new Thread(()->{boolean ok=false;try{
+   String bust=force?"&_="+System.currentTimeMillis():"";
    String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
     +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
     +"&hourly=temperature_2m,precipitation_probability,weather_code"
     +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,wind_speed_10m_max"
-    +"&timezone=auto&forecast_days=7";
-   JSONObject w=new JSONObject(UpdateChecker.http(url));weather=w;offline=false;fetchedAt=System.currentTimeMillis();
+    +"&timezone=auto&forecast_days=7"+bust;
+   JSONObject w=new JSONObject(UpdateChecker.http(url));weather=w;offline=false;fetchedAt=System.currentTimeMillis();ok=true;
    p.edit().putString("cache",w.toString()).putLong("cacheAt",fetchedAt).apply();
    maybeAlert(w);
   }catch(Exception e){offline=weather!=null;}
-  try{quake=new JSONObject(UpdateChecker.http("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"));maybeQuakeAlert();}catch(Exception ignored){}
-  fetching=false;runOnUiThread(this::render);}).start();}
+  try{quake=new JSONObject(UpdateChecker.http("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"+(force?"?_="+System.currentTimeMillis():"")));maybeQuakeAlert();}catch(Exception ignored){}
+  fetching=false;boolean again=pendingRefresh;pendingRefresh=false;
+  final boolean fok=ok;
+  runOnUiThread(()->{refreshing=false;if(refreshBtn!=null){refreshBtn.setText("↻");refreshBtn.setAlpha(1f);}
+   if(placeView!=null)placeView.setText("📍 "+place);
+   render();
+   if(manual)toast(fok?"✅ Updated: "+fmtTime(fetchedAt):"⚠️ Update হয়নি — Internet দেখে আবার Refresh করুন");
+   if(again)manualRefresh();});}).start();}
  void notify(String title,String msg,int id){if(!p.getBoolean("notif",true))return;
   NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("weather","Weather Alert",NotificationManager.IMPORTANCE_DEFAULT));
