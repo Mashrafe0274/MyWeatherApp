@@ -5,6 +5,10 @@ public class UpdateChecker{
  public static final String REPO="Mashrafe0274/MyWeatherApp";
  public interface Cb{void done(boolean newer,String ver,String notes,String url);}
  public static volatile long lastAssetSize=0;
+ public static final String DEFAULT_NOTES="১. নতুন সংস্করণ এসেছে — Update করে নতুন সুবিধাগুলো নিন।";
+ private static final java.util.List<Cb> pendingCbs=new java.util.ArrayList<>();
+ private static boolean checking=false;
+ private static volatile boolean downloading=false;
  public static String cur(Context c){try{PackageInfo pi=c.getPackageManager().getPackageInfo(c.getPackageName(),0);return pi.versionName==null?"1.0":pi.versionName;}catch(Exception e){return "1.0";}}
  static String norm(String a){return a==null?"":a.trim().replaceFirst("^[vV]","");}
  static boolean validVer(String a){return norm(a).matches("[0-9]+(\\.[0-9]+)*");}
@@ -16,7 +20,7 @@ public class UpdateChecker{
   try{URL url=new URL(u);
    return "https".equals(url.getProtocol())&&"github.com".equals(url.getHost())
     &&url.getPath().startsWith("/"+REPO+"/releases/download/")
-    &&url.getPath().endsWith(".apk");
+    &&url.getPath().endsWith("/MyWeatherApp.apk");
   }catch(Exception e){return false;}}
  public static String http(String u)throws Exception{return http(u,12000,15000);}
  public static String http(String u,int connectMs,int readMs)throws Exception{
@@ -41,8 +45,9 @@ public class UpdateChecker{
      .decode(m.group(1).replaceAll("\\s+","")),"UTF-8").trim();
     if(!s.isEmpty())return s;}
   }catch(Exception ignored){}
-  return "১. নতুন version এসেছে।";}
+  return DEFAULT_NOTES;}
  public static String[] fetchLatest()throws Exception{
+  lastAssetSize=0;
   try{JSONObject o=new JSONObject(http("https://api.github.com/repos/"+REPO+"/releases/latest"));
    String tag=norm(o.optString("tag_name"));String url="";
    JSONArray a=o.optJSONArray("assets");
@@ -63,27 +68,65 @@ public class UpdateChecker{
   java.util.regex.Matcher m=java.util.regex.Pattern
    .compile("/releases/tag/v?([0-9]+(?:\\.[0-9]+)*)").matcher(loc);
   if(!m.find())throw new IOException("bad redirect");
-  String tag=m.group(1);String notes="১. নতুন version এসেছে।";
-  // Best effort: the encoded notes may also be present in the tag page.
-  try{String decoded=decode(http("https://github.com/"+REPO+"/releases/tag/v"+tag));
-   if(decoded.length()>notes.length())notes=decoded;}catch(Exception ignored){}
+  String tag=m.group(1);String notes=DEFAULT_NOTES;
+  // The release page strips the MSC1 comment, so the rate-limit
+  // fallback reads the same MSC1 changelog from update.json in the
+  // repo — only when its version matches the redirect tag exactly,
+  // so stale notes/size can never attach to a different version.
+  try{JSONObject o=new JSONObject(http("https://raw.githubusercontent.com/"
+     +REPO+"/main/update.json?t="+System.currentTimeMillis()));
+   if(tag.equals(norm(o.optString("version")))){
+    String decoded=decode("MSC1:"+o.optString("msc1")+"-->");
+    if(!DEFAULT_NOTES.equals(decoded))notes=decoded;
+    long sz=o.optLong("size",0);if(sz>100000)lastAssetSize=sz;}}
+  catch(Exception ignored){}
   return new String[]{tag,notes,fallbackUrl(tag)};}
+ /** Store a fetched latest version. A generic fallback note or a
+  *  missing size never overwrites good stored data for the same
+  *  version; same/older version clears the stored update so the
+  *  popup can never show for the installed version. */
+ public static boolean storeLatest(Context ctx,String tag,String notes,String url){
+  SharedPreferences p=ctx.getSharedPreferences("w",0);
+  boolean newer=validVer(tag)&&cmp(tag,cur(ctx))>0;
+  SharedPreferences.Editor e=p.edit();
+  if(newer){
+   String oldNotes=p.getString("upd_notes","");
+   if(DEFAULT_NOTES.equals(notes)&&tag.equals(p.getString("upd_ver",""))
+     &&oldNotes.length()>notes.length())notes=oldNotes;
+   long size=lastAssetSize;
+   if(size<=0&&tag.equals(p.getString("upd_ver","")))size=p.getLong("upd_size",0);
+   e.putString("upd_ver",tag).putString("upd_notes",notes)
+    .putString("upd_url",validUrl(url)?url:fallbackUrl(tag))
+    .putLong("upd_size",size);
+  }else e.putString("upd_ver","");
+  e.putLong("upd_checked",System.currentTimeMillis())
+   .remove("upd_snooze_ver").remove("upd_snooze_until").apply();
+  return newer;}
  public static void check(Context ctx,Cb cb){
-  new Thread(()->{try{String[]r=fetchLatest();
-   String tag=r[0],notes=r[1],url=validUrl(r[2])?r[2]:fallbackUrl(tag);
-   boolean newer=validVer(tag)&&cmp(tag,cur(ctx))>0;
-   ctx.getSharedPreferences("w",0).edit()
-    .putString("upd_ver",newer?tag:"").putString("upd_notes",notes)
-    .putString("upd_url",url).putLong("upd_checked",System.currentTimeMillis())
-    .putLong("upd_size",lastAssetSize).apply();
-   if(newer)notifyOnce(ctx,tag);
-   if(cb!=null&&ctx instanceof Activity)
-    ((Activity)ctx).runOnUiThread(()->cb.done(newer,tag,notes,url));
-  }catch(Exception e){
-   if(cb!=null&&ctx instanceof Activity)
-    ((Activity)ctx).runOnUiThread(()->cb.done(false,"__error__","",""));}}).start();}
+  synchronized(pendingCbs){
+   if(cb!=null)pendingCbs.add(cb);
+   if(checking)return; // coalesce: one network check, all callbacks
+   checking=true;}
+  new Thread(()->{boolean newer=false;String tag="",notes="",url="";
+   boolean error=false;
+   try{String[]r=fetchLatest();tag=r[0];notes=r[1];
+    url=validUrl(r[2])?r[2]:fallbackUrl(tag);
+    newer=storeLatest(ctx,tag,notes,url);
+    if(newer)notifyOnce(ctx,tag);
+   }catch(Exception e){error=true;} // offline/rate-limit: silent for auto
+   java.util.List<Cb> cbs;
+   synchronized(pendingCbs){cbs=new java.util.ArrayList<>(pendingCbs);
+    pendingCbs.clear();checking=false;}
+   final boolean fNewer=newer,fError=error;
+   final String fTag=tag,fNotes=notes,fUrl=url;
+   for(Cb c:cbs)if(ctx instanceof Activity)
+    ((Activity)ctx).runOnUiThread(()->{
+     if(((Activity)ctx).isFinishing()||((Activity)ctx).isDestroyed())return;
+     c.done(fNewer,fError?"__error__":fTag,fNotes,fUrl);});
+  }).start();}
  static void notifyOnce(Context ctx,String ver){
   SharedPreferences p=ctx.getSharedPreferences("w",0);
+  if(!p.getBoolean("notif",true))return; // toggle off: popup only
   if(ver.equals(p.getString("notified","")))return;
   if(Build.VERSION.SDK_INT>=33&&ctx.checkSelfPermission(
     Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return;
@@ -160,6 +203,7 @@ public class UpdateChecker{
   g.setCornerRadius(dp(act,16));b.setBackground(g);
   b.setPadding(dp(act,14),dp(act,9),dp(act,14),dp(act,9));return b;}
  static void downloadError(Activity act,String ver){
+  if(act.isFinishing()||act.isDestroyed())return;
   LinearLayout body=new LinearLayout(act);body.setOrientation(LinearLayout.VERTICAL);
   TextView msg=new TextView(act);
   msg.setText("Update download/install যাচাই হয়নি। Internet দেখে আবার চেষ্টা করুন, অথবা Browser থেকে সরাসরি download করুন।");
@@ -181,10 +225,11 @@ public class UpdateChecker{
  public static void downloadInstall(Activity act,String url,String ver){
   final String furl=validUrl(url)?url:(validVer(ver)?fallbackUrl(ver):"");
   if(furl.isEmpty()){downloadError(act,ver);return;}
+  if(downloading)return;
   if(Build.VERSION.SDK_INT>=26&&!act.getPackageManager().canRequestPackageInstalls()){
    act.getSharedPreferences("w",0).edit().putString("pending_install_ver",ver)
     .putString("pending_install_url",furl).apply();
-   Toast.makeText(act,"Install-এর অনুমতি দিন — ফিরে এলেই Update আবার দেখাবে",Toast.LENGTH_LONG).show();
+   Toast.makeText(act,"Install-এর অনুমতি দিন — ফিরে এলেই Update download শুরু হবে",Toast.LENGTH_LONG).show();
    try{act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
     Uri.parse("package:"+act.getPackageName())));}catch(Exception ignored){}
    return;}
@@ -204,50 +249,69 @@ public class UpdateChecker{
   body.addView(cancel,new LinearLayout.LayoutParams(-1,-2));
   holder[0]=opaqueDialog(act,"⬇️ Update download",body);
   holder[0].setCancelable(false);
+  downloading=true;
   new Thread(()->{File f=new File(act.getCacheDir(),"update.apk");
-   try{long have=f.exists()?f.length():0;
-    HttpURLConnection c=(HttpURLConnection)new URL(furl).openConnection();
-    c.setInstanceFollowRedirects(true);c.setConnectTimeout(15000);
-    c.setReadTimeout(30000);c.setRequestProperty("User-Agent","MyWeatherApp");
-    if(have>0)c.setRequestProperty("Range","bytes="+have+"-");
-    int code=c.getResponseCode();
-    boolean append=have>0&&code==206;
-    if(code!=200&&code!=206)throw new IOException("HTTP "+code);
-    long total=c.getContentLengthLong()+(append?have:0);
-    long expected=act.getSharedPreferences("w",0).getLong("upd_size",0);
-    if(expected>0)total=expected;
-    InputStream in=c.getInputStream();
-    FileOutputStream out=new FileOutputStream(f,append);
-    byte[]buf=new byte[16384];int n;long got=append?have:0;
-    while((n=in.read(buf))>0){
-     if(cancelled[0]){out.close();in.close();c.disconnect();return;} // partial kept for resume
-     out.write(buf,0,n);got+=n;
-     if(total>0){int pct=(int)Math.min(100,got*100/total);
-      act.runOnUiThread(()->{pb.setProgress(pct);
-       msg.setText("Update download হচ্ছে… "+pct+"%");});}}
-    out.close();in.close();c.disconnect();
-    // Validation: complete size, APK (zip) magic, same package, newer.
+   SharedPreferences prefs=act.getSharedPreferences("w",0);
+   boolean complete=false;
+   try{
+    // A partial file is only ever resumed for the exact same
+    // version+URL it was started for; anything else is deleted so
+    // two versions can never be spliced into one corrupt APK.
+    if(!furl.equals(prefs.getString("dl_url",""))
+      ||!ver.equals(prefs.getString("dl_ver",""))){
+     if(f.exists())f.delete();
+     prefs.edit().putString("dl_url",furl).putString("dl_ver",ver).apply();}
+    long expected=ver.equals(prefs.getString("upd_ver",""))
+     ?prefs.getLong("upd_size",0):0;
+    long got=0,total=0;
+    for(int attempt=0;attempt<2;attempt++){
+     long have=f.exists()?f.length():0;
+     if(expected>0&&have>expected){f.delete();have=0;}
+     HttpURLConnection c=(HttpURLConnection)new URL(furl).openConnection();
+     c.setInstanceFollowRedirects(true);c.setConnectTimeout(15000);
+     c.setReadTimeout(30000);c.setRequestProperty("User-Agent","MyWeatherApp");
+     if(have>0)c.setRequestProperty("Range","bytes="+have+"-");
+     int code=c.getResponseCode();
+     if(code==416&&have>0){ // partial no longer resumable: start fresh once
+      c.disconnect();f.delete();continue;}
+     boolean append=have>0&&code==206;
+     if(code!=200&&code!=206)throw new IOException("HTTP "+code);
+     total=c.getContentLengthLong()+(append?have:0);
+     if(expected>0)total=expected;
+     InputStream in=c.getInputStream();
+     FileOutputStream out=new FileOutputStream(f,append);
+     byte[]buf=new byte[16384];int n;got=append?have:0;
+     try{while((n=in.read(buf))>0){
+       if(cancelled[0])return; // partial kept, bound to this version
+       out.write(buf,0,n);got+=n;
+       if(total>0){int pct=(int)Math.min(100,got*100/total);
+        act.runOnUiThread(()->{if(act.isFinishing()||act.isDestroyed())return;
+         pb.setProgress(pct);msg.setText("Update download হচ্ছে… "+pct+"%");});}}
+     }finally{out.close();in.close();c.disconnect();}
+     break;}
+    complete=true;
+    // Validation: complete size, APK (zip) magic, same package,
+    // newer versionName AND versionCode, exact signing certificate.
     if(got<100000||(total>0&&got!=total))throw new IOException("incomplete");
     FileInputStream fis=new FileInputStream(f);
     int m1=fis.read(),m2=fis.read();fis.close();
     if(m1!='P'||m2!='K')throw new IOException("not apk");
-    long expectedSize=act.getSharedPreferences("w",0).getLong("upd_size",0);
-    if(expectedSize>0&&f.length()!=expectedSize)throw new IOException("size mismatch");
-    // SHA-256 of the downloaded file (recorded for integrity).
+    if(expected>0&&f.length()!=expected)throw new IOException("size mismatch");
     java.security.MessageDigest md=java.security.MessageDigest.getInstance("SHA-256");
     try(FileInputStream hf=new FileInputStream(f)){byte[]hb=new byte[16384];int hn;
      while((hn=hf.read(hb))>0)md.update(hb,0,hn);}
     StringBuilder hex=new StringBuilder();
     for(byte bb:md.digest())hex.append(String.format("%02x",bb));
-    act.getSharedPreferences("w",0).edit().putString("upd_sha256",hex.toString()).apply();
+    prefs.edit().putString("upd_sha256",hex.toString()).apply();
     int sigFlags=Build.VERSION.SDK_INT>=28
      ?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
     PackageInfo ai=act.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(),sigFlags);
-    if(ai==null||!act.getPackageName().equals(ai.packageName)
-      ||ai.versionName==null||cmp(ai.versionName,cur(act))<=0)
-     throw new IOException("package/version mismatch");
-    // Signing certificate must match the installed app exactly.
     PackageInfo mine=act.getPackageManager().getPackageInfo(act.getPackageName(),sigFlags);
+    long aiCode=ai==null?0:(Build.VERSION.SDK_INT>=28?ai.getLongVersionCode():ai.versionCode);
+    long myCode=Build.VERSION.SDK_INT>=28?mine.getLongVersionCode():mine.versionCode;
+    if(ai==null||!act.getPackageName().equals(ai.packageName)
+      ||ai.versionName==null||cmp(ai.versionName,cur(act))<=0||aiCode<=myCode)
+     throw new IOException("package/version mismatch");
     java.util.Set<String> aSigs=new java.util.HashSet<>(),mSigs=new java.util.HashSet<>();
     if(Build.VERSION.SDK_INT>=28){
      if(ai.signingInfo!=null)for(android.content.pm.Signature sg:ai.signingInfo.getApkContentsSigners())aSigs.add(sg.toCharsString());
@@ -258,13 +322,20 @@ public class UpdateChecker{
     if(aSigs.isEmpty()||!aSigs.equals(mSigs))
      throw new IOException("signature mismatch");
     act.runOnUiThread(()->{if(holder[0]!=null)holder[0].dismiss();
+     if(act.isFinishing()||act.isDestroyed())return;
      Intent i=new Intent(Intent.ACTION_VIEW);
      i.setDataAndType(ShareProvider.uriFor(act,f),
       "application/vnd.android.package-archive");
      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
      act.startActivity(i);});
-   }catch(Exception e){/* partial file kept so retry can resume */
+   }catch(Exception e){
+    // A fully downloaded file that failed validation is deleted so
+    // retry starts clean; a mid-download network drop keeps the
+    // bound partial for resume.
+    if(complete){if(f.exists())f.delete();
+     prefs.edit().remove("dl_url").remove("dl_ver").apply();}
     if(!cancelled[0])act.runOnUiThread(()->{
-     if(holder[0]!=null)holder[0].dismiss();downloadError(act,ver);});}
+     if(holder[0]!=null)holder[0].dismiss();downloadError(act,ver);});
+   }finally{downloading=false;}
   }).start();}
 }

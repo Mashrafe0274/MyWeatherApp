@@ -34,9 +34,10 @@ public class MainActivity extends Activity{
  volatile int fetchGen=0,searchGen=0; double fetchLat=999,fetchLon=999;
  boolean gpsActive=false; LocationListener gpsListener=null; Handler gpsH=new Handler(Looper.getMainLooper()); Runnable gpsTimeout=null;
  boolean pendingUpdatePopup=false; String updateShownVer=""; long lastUpdateCheck=0;
+ AlertDialog updateDialog=null;
  TextView refreshBtn,placeView; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  Handler autoH=new Handler(Looper.getMainLooper());
- Runnable autoRun=new Runnable(){public void run(){fetchAll(true,false);autoUpdateCheck(false);autoH.postDelayed(this,15*60*1000);}};
+ Runnable autoRun=new Runnable(){public void run(){fetchAll(true,false);autoUpdateCheck(true);autoH.postDelayed(this,15*60*1000);}};
  String[] tabIcons={"🏠","📅","⚠️","📍","⚙️"};
  String[] tabNames={"Home","Forecast","Disaster","Places","Settings"};
 
@@ -190,27 +191,35 @@ public class MainActivity extends Activity{
   *  while open (throttled), popup + notification as soon as found. */
  void autoUpdateCheck(boolean force){
   if(!p.getBoolean("autoupd",true))return;
+  // A known newer version pops up immediately on open/resume, even
+  // offline and however old the stored check is; the network check
+  // below then refreshes/clears it. Cancel only suppresses this
+  // session (updateShownVer) — the next open/resume shows it again.
   String stored=p.getString("upd_ver","");
-  boolean snoozed=stored.equals(p.getString("upd_snooze_ver",""))
-   &&System.currentTimeMillis()<p.getLong("upd_snooze_until",0);
-  boolean storedFresh=System.currentTimeMillis()-p.getLong("upd_checked",0)<24*60*60*1000;
-  if(!stored.isEmpty()&&storedFresh&&!snoozed
+  if(!stored.isEmpty()
     &&UpdateChecker.cmp(stored,UpdateChecker.cur(this))>0
     &&!stored.equals(updateShownVer))showUpdate();
   long now=System.currentTimeMillis();
-  if(!force&&now-lastUpdateCheck<15*60*1000)return;
+  // Open/resume/15-min timer force a check, with a 2-minute
+  // anti-hammer guard so rapid resumes cannot exhaust the API limit.
+  if(now-lastUpdateCheck<(force?2*60*1000:15*60*1000))return;
   lastUpdateCheck=now;
   UpdateChecker.check(this,(n,v,notes,url)->{if(n)showUpdate();});}
  /** Auto update: on open/resume if data is older than 5 minutes, then every
   *  15 minutes while the app stays open — no manual Refresh needed. */
  protected void onResume(){super.onResume();
   String pendVer=p.getString("pending_install_ver","");
+  String pendUrl=p.getString("pending_install_url","");
   if(!pendVer.isEmpty()&&!splashShowing
     &&(Build.VERSION.SDK_INT<26||getPackageManager().canRequestPackageInstalls())){
    p.edit().remove("pending_install_ver").remove("pending_install_url").apply();
-   if(UpdateChecker.cmp(pendVer,UpdateChecker.cur(this))>0)showUpdate(true);}
+   // Permission granted: continue the in-app download at once.
+   if(UpdateChecker.cmp(pendVer,UpdateChecker.cur(this))>0)
+    UpdateChecker.downloadInstall(this,pendUrl,pendVer);}
   if(!fetching&&System.currentTimeMillis()-fetchedAt>5*60*1000)fetchAll(true,false);
-  autoUpdateCheck(false);
+  // Next open/resume after Cancel shows the popup again.
+  if(updateDialog==null||!updateDialog.isShowing())updateShownVer="";
+  autoUpdateCheck(true);
   autoH.removeCallbacks(autoRun);autoH.postDelayed(autoRun,15*60*1000);}
  protected void onPause(){autoH.removeCallbacks(autoRun);super.onPause();}
  protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);
@@ -1528,7 +1537,8 @@ public class MainActivity extends Activity{
   n.addView(switchRow("🔄",0xFF0EA5E9,"Auto Update Check",
    "নতুন version এলে নিজে থেকেই popup ও notification — manual refresh লাগবে না",
    p.getBoolean("autoupd",true),(v,chk)->{p.edit().putBoolean("autoupd",chk).apply();
-    if(chk)autoUpdateCheck(true);}));
+    UpdateChecker.schedule(this);
+    if(chk){lastUpdateCheck=0;updateShownVer="";autoUpdateCheck(true);}}));
   n.addView(row("🔔",0xFFDC2626,"Alert Settings",
    "বৃষ্টি, ঝড়, বজ্রপাত, ভূমিকম্প — কোন Alert আসবে ঠিক করুন",
    chevron(),v->goPage(5)));
@@ -1629,7 +1639,8 @@ public class MainActivity extends Activity{
       if(st.has(k))ed.putBoolean(k,st.optBoolean(k));}
     ed.apply();fahrenheit=p.getBoolean("fahrenheit",false);
     runOnUiThread(()->{UpdateChecker.schedule(this);showMain();
-     toast("✅ Backup ফিরিয়ে আনা হয়েছে");});
+     toast("✅ Backup ফিরিয়ে আনা হয়েছে");
+     if(p.getBoolean("autoupd",true)){lastUpdateCheck=0;autoUpdateCheck(true);}});
    }catch(Exception e){runOnUiThread(()->toast("⚠️ Backup file ঠিক নয়"));}}).start();}
  void allFeatures(){LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
   Object[][] feats={{"🏠",0xFF0EA5E9,"Home","এখনকার তাপমাত্রা, অবস্থা, alert banner, বাংলা/English feature search",0},
@@ -1855,9 +1866,15 @@ public class MainActivity extends Activity{
    if(res.length>0&&res[0]==PackageManager.PERMISSION_GRANTED)
     toast("🔔 Notification চালু হয়েছে");}}
  void showUpdate(){showUpdate(false);}
+ String bnSerial(int n){String[]d={"০","১","২","৩","৪","৫","৬","৭","৮","৯"};
+  StringBuilder b=new StringBuilder();for(char c:String.valueOf(n).toCharArray())b.append(d[c-'0']);return b.toString();}
  /** Immediate popup (queued only behind the splash), once per version
-  *  per session unless forced; stale/invalid stored data never shows. */
+  *  per session unless forced; Cancel/X/Back suppress only this
+  *  session — the next open/resume shows it again. Never the same or
+  *  an older version, never stacked, never on a finishing activity. */
  void showUpdate(boolean force){
+  if(isFinishing()||isDestroyed())return;
+  if(updateDialog!=null&&updateDialog.isShowing())return;
   String ver=p.getString("upd_ver",""),notes=p.getString("upd_notes",""),url=p.getString("upd_url","");
   if(ver.isEmpty()||UpdateChecker.cmp(ver,UpdateChecker.cur(this))<=0){
    if(force)UpdateChecker.check(this,(n,v,nt,u)->{if(n)showUpdate(true);});
@@ -1865,24 +1882,33 @@ public class MainActivity extends Activity{
   if(splashShowing){pendingUpdatePopup=true;return;}
   if(!force&&ver.equals(updateShownVer))return;
   updateShownVer=ver;
+  p.edit().remove("upd_snooze_ver").remove("upd_snooze_until").apply();
   if(!UpdateChecker.validUrl(url))url=UpdateChecker.fallbackUrl(ver);
   final String furl=url;
   LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
   body.addView(row("🎉",GOLD,"Version "+ver+" এসেছে","What Is New In This Version",null,null));
-  for(String line:notes.split("\n"))if(!line.trim().isEmpty())
-   body.addView(row("✨",0xFF14B8A6,line.trim(),"",null,null));
+  int serial=0;
+  for(String line:notes.split("\n")){String t=line.trim();if(t.isEmpty())continue;serial++;
+   // Serial Bangla changelog: keep an existing serial, else add one.
+   if(!t.matches("^[০-৯0-9]+[.)।].*"))t=bnSerial(serial)+". "+t;
+   body.addView(row("✨",0xFF14B8A6,t,"",null,null));}
+  if(serial==0)body.addView(row("✨",0xFF14B8A6,"১. নতুন সংস্করণ এসেছে।","",null,null));
   final AlertDialog[] holder=new AlertDialog[1];
-  Button upd=btn("⬇️ Update করুন",true);
+  // Update and Cancel side by side, equal width.
+  LinearLayout btnRow=new LinearLayout(this);btnRow.setOrientation(LinearLayout.HORIZONTAL);
+  Button cancel=btn("✕ Cancel",false);
+  cancel.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
+  LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,-2,1);
+  clp.setMargins(0,dp(10),dp(5),0);btnRow.addView(cancel,clp);
+  Button upd=btn("⬇️ Update",true);
   upd.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
    UpdateChecker.downloadInstall(this,furl,ver);});
-  LinearLayout.LayoutParams up=new LinearLayout.LayoutParams(-1,-2);up.setMargins(0,dp(10),0,dp(4));body.addView(upd,up);
-  Button cancel=btn("পরে করব (কাল আবার মনে করাও)",false);
-  cancel.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
-   p.edit().putString("upd_snooze_ver",ver)
-    .putLong("upd_snooze_until",System.currentTimeMillis()+24*60*60*1000).apply();
-   toast("ঠিক আছে, কাল আবার মনে করাব");});
-  body.addView(cancel,new LinearLayout.LayoutParams(-1,-2));
-  holder[0]=styledDialog("🔄",ACCENT,"নতুন Update",body);}
+  LinearLayout.LayoutParams ulp=new LinearLayout.LayoutParams(0,-2,1);
+  ulp.setMargins(dp(5),dp(10),0,0);btnRow.addView(upd,ulp);
+  body.addView(btnRow);
+  holder[0]=styledDialog("🔄",ACCENT,"নতুন Update",body);
+  updateDialog=holder[0];
+  holder[0].setOnDismissListener(d->{if(updateDialog==holder[0])updateDialog=null;});}
 
  /** Illustrated weather scene drawn entirely on Canvas: sky gradient,
   *  sun with rays (or moon + stars at night), layered clouds, rain /

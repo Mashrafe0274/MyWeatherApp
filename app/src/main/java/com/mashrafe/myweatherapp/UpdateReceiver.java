@@ -11,15 +11,9 @@ public class UpdateReceiver extends BroadcastReceiver{
     UpdateChecker.schedule(c);
    if(c.getSharedPreferences("w",0).getBoolean("autoupd",true)){
     try{String[]r=UpdateChecker.fetchLatest();
-     if(UpdateChecker.validVer(r[0])
-       &&UpdateChecker.cmp(r[0],UpdateChecker.cur(c))>0){
-      String url=UpdateChecker.validUrl(r[2])?r[2]
-       :UpdateChecker.fallbackUrl(r[0]);
-      c.getSharedPreferences("w",0).edit().putString("upd_ver",r[0])
-       .putString("upd_notes",r[1]).putString("upd_url",url)
-       .putLong("upd_checked",System.currentTimeMillis()).apply();
-      UpdateChecker.notifyOnce(c,r[0]);}
-    }catch(Exception ignored){}}
+     if(UpdateChecker.storeLatest(c,r[0],r[1],r[2]))
+      UpdateChecker.notifyOnce(c,r[0]);
+    }catch(Exception ignored){}} // offline: silent, next alarm retries
    if(c.getSharedPreferences("w",0).getBoolean("notif",true)
      &&c.getSharedPreferences("w",0).getBoolean("alert_quake",true))
     QuakeAlerts.fetchAndCheck(c);
