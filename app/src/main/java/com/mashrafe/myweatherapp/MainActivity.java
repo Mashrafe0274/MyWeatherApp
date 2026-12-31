@@ -15,6 +15,8 @@ public class MainActivity extends Activity{
  ArrayDeque<Integer> backStack=new ArrayDeque<>(); // pages visited, for Back
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
  JSONObject weather,quake; volatile boolean fetching=false,refreshing=false,pendingRefresh=false; TextView refreshBtn,placeView; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
+ Handler autoH=new Handler(Looper.getMainLooper());
+ Runnable autoRun=new Runnable(){public void run(){fetchAll(true);autoH.postDelayed(this,15*60*1000);}};
  String[] tabIcons={"🏠","📅","⚠️","📍","⚙️"};
  String[] tabNames={"Home","Forecast","Disaster","Places","Settings"};
 
@@ -83,6 +85,12 @@ public class MainActivity extends Activity{
   else if(p.getBoolean("autoupd",true))UpdateChecker.check(this,(n,v,notes,url)->{if(n)new Handler().postDelayed(this::showUpdate,4300);});
  }
  protected void onNewIntent(Intent i){super.onNewIntent(i);if(i.getBooleanExtra("open_update",false))showUpdate();}
+ /** Auto update: on open/resume if data is older than 5 minutes, then every
+  *  15 minutes while the app stays open — no manual Refresh needed. */
+ protected void onResume(){super.onResume();
+  if(!fetching&&System.currentTimeMillis()-fetchedAt>5*60*1000)fetchAll(true);
+  autoH.removeCallbacks(autoRun);autoH.postDelayed(autoRun,15*60*1000);}
+ protected void onPause(){autoH.removeCallbacks(autoRun);super.onPause();}
  /** Go to another page, remembering where we came from so Back returns there.
   *  Re-tapping the current page just refreshes it (no history entry). */
  void goPage(int idx){if(idx!=page){backStack.push(page);page=idx;}showMain();}
@@ -154,15 +162,19 @@ public class MainActivity extends Activity{
    nav.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
   root.addView(nav);setContentView(framed(root));render();}
 
- /** Styled dialog: transparent window, glass card, icon rows — never a plain list. */
+ /** Styled dialog: fully OPAQUE solid card so text never overlaps the page behind. */
+ GradientDrawable solidDialogBg(){GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+   isLight?new int[]{0xFFFFFFFF,0xFFEFF8FF}:new int[]{0xFF0B2E4A,0xFF063B3A});
+  g.setCornerRadius(dp(26));g.setStroke(dp(1),isLight?0xFFB9D9EA:0xFF1E5B73);return g;}
  AlertDialog styledDialog(String emoji,int color,String title,View body){
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
-  box.setBackground(glass(26));box.setPadding(dp(16),dp(14),dp(16),dp(14));
+  box.setBackground(solidDialogBg());box.setElevation(dp(16));box.setPadding(dp(16),dp(14),dp(16),dp(14));
   box.addView(sectionHead(emoji,color,title,""));
   ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);sv.addView(body);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(8),0,0);box.addView(sv,lp);
   AlertDialog d=new AlertDialog.Builder(this).setView(box).create();
-  if(d.getWindow()!=null)d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+  if(d.getWindow()!=null){d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+   d.getWindow().setDimAmount(0.72f);}
   d.show();return d;}
  void menuDialog(){LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
   Object[][] items={{"🏠",0xFF0EA5E9,"Home","এখনকার আবহাওয়া ও Alert",0},
@@ -320,10 +332,13 @@ public class MainActivity extends Activity{
   if(weather==null){l.addView(row("⏳",0xFF64748B,"তথ্য লোড হচ্ছে…","Internet থাকলে কিছুক্ষণের মধ্যে আসবে",null,null));content.addView(l);return;}
   JSONObject h=weather.optJSONObject("hourly"),d=weather.optJSONObject("daily");
   if(h!=null){JSONArray times=h.optJSONArray("time"),temps=h.optJSONArray("temperature_2m"),pp=h.optJSONArray("precipitation_probability"),codes=h.optJSONArray("weather_code");
-   String now=new SimpleDateFormat("yyyy-MM-dd'T'HH",Locale.ENGLISH).format(new Date());int start=0;
+   JSONObject cur=weather.optJSONObject("current");
+   String now=(cur!=null&&cur.optString("time").length()>=13)?cur.optString("time").substring(0,13)
+    :new SimpleDateFormat("yyyy-MM-dd'T'HH",Locale.ENGLISH).format(new Date());int start=-1;
    for(int i=0;i<times.length();i++)if(times.optString(i).startsWith(now)){start=i;break;}
+   if(start<0){start=0;for(int i=0;i<times.length();i++)if(times.optString(i).compareTo(now)>=0){start=i;break;}}
    final double[] vals=new double[24];final String[] labs=new String[24];
-   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);String tt=timeOnly(times.optString(start+i));labs[i]=tt.replace(":00 ","");}
+   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);String tt=timeOnly(times.optString(start+i));labs[i]=tt.replace(":00 AM","am").replace(":00 PM","pm").replace(" ","");}
    LinearLayout graphBox=new LinearLayout(this);graphBox.setOrientation(LinearLayout.VERTICAL);
    graphBox.setBackground(glass(20));graphBox.setPadding(dp(8),dp(8),dp(8),dp(4));
    LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,-2);gp.setMargins(0,dp(10),0,dp(6));graphBox.setLayoutParams(gp);
@@ -338,8 +353,13 @@ public class MainActivity extends Activity{
     TextView t1=tv(i==0?"এখন":timeOnly(times.optString(start+i)),12,fg2,true);t1.setGravity(Gravity.CENTER);cell.addView(t1);
     TextView ic=tv(codes==null?"🌤️":condIcon(codes.optInt(start+i)),22,fg,false);ic.setGravity(Gravity.CENTER);ic.setPadding(0,dp(4),0,dp(2));cell.addView(ic);
     TextView t2=tv(temp(temps.optDouble(start+i)),16,fg,true);t2.setGravity(Gravity.CENTER);cell.addView(t2);
-    TextView t3=tv("🌧️ "+(pp==null?0:pp.optInt(start+i))+"%",11,fg2,false);t3.setGravity(Gravity.CENTER);cell.addView(t3);
-    LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(70),-2);cp.setMargins(dp(3),dp(4),dp(3),dp(4));rowL.addView(cell,cp);}
+    int rain=pp==null||pp.isNull(start+i)?0:pp.optInt(start+i);
+    TextView t3=tv("🌧️ "+rain+"%",15,rain>=50?0xFFFFFFFF:fg,true);t3.setGravity(Gravity.CENTER);
+    t3.setBackground(grad(rain>=50?0xFF0369A1:rain>=20?0xFF0284C7:0xFF64748B,rain>=50?0xFF0EA5E9:0xFF334155,999));
+    t3.setPadding(dp(8),dp(4),dp(8),dp(4));
+    LinearLayout.LayoutParams rp2=new LinearLayout.LayoutParams(-2,-2);rp2.setMargins(0,dp(6),0,dp(2));cell.addView(t3,rp2);
+    TextView t4=tv("বৃষ্টি",10,fg2,true);t4.setGravity(Gravity.CENTER);cell.addView(t4);
+    LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(80),-2);cp.setMargins(dp(3),dp(4),dp(3),dp(4));rowL.addView(cell,cp);}
    hs.addView(rowL);l.addView(hs);}
   content.addView(l);
   LinearLayout w=card();w.addView(sectionHead("🗓️",0xFF0EA5E9,"৭ দিনের Forecast","প্রতিদিনের সর্বনিম্ন — সর্বোচ্চ"));
@@ -372,6 +392,46 @@ public class MainActivity extends Activity{
   for(int i=0;i<f.length();i++){try{JSONObject pr=f.optJSONObject(i).optJSONObject("properties");
    JSONArray co=f.optJSONObject(i).optJSONObject("geometry").optJSONArray("coordinates");
    if(isBD(pr.optString("place"),co.optDouble(1),co.optDouble(0)))n++;}catch(Exception ignored){}}return n;}
+
+ /** Country flag emoji for a USGS place string ("... , Honduras" / "... , Alaska"). */
+ String flagEmoji(String iso){StringBuilder b=new StringBuilder();
+  for(char c:iso.toUpperCase().toCharArray())b.appendCodePoint(0x1F1E6+(c-'A'));return b.toString();}
+ String[] countryOf(String placeName,double la,double lo){
+  if(isBD(placeName,la,lo))return new String[]{"🇧🇩","বাংলাদেশ"};
+  String tail=placeName==null?"":placeName.contains(",")?placeName.substring(placeName.lastIndexOf(',')+1).trim():placeName.trim();
+  String[][] map={
+   {"Honduras","HN"},{"Mexico","MX"},{"Greece","GR"},{"Turkey","TR"},{"Türkiye","TR"},{"Japan","JP"},
+   {"Indonesia","ID"},{"Philippines","PH"},{"Chile","CL"},{"Peru","PE"},{"Argentina","AR"},{"Ecuador","EC"},
+   {"Colombia","CO"},{"Venezuela","VE"},{"Guatemala","GT"},{"Nicaragua","NI"},{"El Salvador","SV"},
+   {"Costa Rica","CR"},{"Panama","PA"},{"Dominican Republic","DO"},{"Puerto Rico","PR"},{"Haiti","HT"},
+   {"Cuba","CU"},{"Jamaica","JM"},{"Canada","CA"},{"China","CN"},{"India","IN"},{"Nepal","NP"},
+   {"Pakistan","PK"},{"Afghanistan","AF"},{"Myanmar","MM"},{"Thailand","TH"},{"Vietnam","VN"},
+   {"Malaysia","MY"},{"Taiwan","TW"},{"South Korea","KR"},{"North Korea","KP"},{"Mongolia","MN"},
+   {"Russia","RU"},{"Iran","IR"},{"Iraq","IQ"},{"Syria","SY"},{"Lebanon","LB"},{"Israel","IL"},
+   {"Jordan","JO"},{"Yemen","YE"},{"Oman","OM"},{"Saudi Arabia","SA"},{"Italy","IT"},{"Spain","ES"},
+   {"Portugal","PT"},{"France","FR"},{"Germany","DE"},{"Romania","RO"},{"Bulgaria","BG"},{"Croatia","HR"},
+   {"Serbia","RS"},{"Bosnia and Herzegovina","BA"},{"Albania","AL"},{"North Macedonia","MK"},
+   {"Montenegro","ME"},{"Iceland","IS"},{"Norway","NO"},{"Sweden","SE"},{"Finland","FI"},{"Poland","PL"},
+   {"Ukraine","UA"},{"Georgia","GE"},{"Armenia","AM"},{"Azerbaijan","AZ"},{"Kazakhstan","KZ"},
+   {"Kyrgyzstan","KG"},{"Tajikistan","TJ"},{"Uzbekistan","UZ"},{"Turkmenistan","TM"},
+   {"New Zealand","NZ"},{"Australia","AU"},{"Papua New Guinea","PG"},{"Fiji","FJ"},{"Tonga","TO"},
+   {"Samoa","WS"},{"Vanuatu","VU"},{"Solomon Islands","SB"},{"South Africa","ZA"},{"Ethiopia","ET"},
+   {"Kenya","KE"},{"Tanzania","TZ"},{"Morocco","MA"},{"Algeria","DZ"},{"Egypt","EG"},{"Libya","LY"},
+   {"Brazil","BR"},{"Bolivia","BO"},{"Paraguay","PY"},{"Uruguay","UY"},{"Guyana","GY"},
+   {"United Kingdom","GB"},{"Ireland","IE"},{"Netherlands","NL"},{"Belgium","BE"},{"Austria","AT"},
+   {"Switzerland","CH"},{"Hungary","HU"},{"Czech Republic","CZ"},{"Slovakia","SK"},{"Slovenia","SI"},
+   {"Bhutan","BT"},{"Sri Lanka","LK"},{"Maldives","MV"},{"Cambodia","KH"},{"Laos","LA"},{"Brunei","BN"}};
+  for(String[]m:map)if(tail.equalsIgnoreCase(m[0]))return new String[]{flagEmoji(m[1]),m[0]};
+  String[] us={"Alaska","Hawaii","California","Nevada","Oregon","Washington","Idaho","Montana","Wyoming",
+   "Utah","Colorado","Arizona","New Mexico","Texas","Oklahoma","Kansas","Nebraska","South Dakota",
+   "North Dakota","Minnesota","Iowa","Missouri","Arkansas","Louisiana","Wisconsin","Illinois",
+   "Michigan","Indiana","Ohio","Kentucky","Tennessee","Mississippi","Alabama","Georgia","Florida",
+   "South Carolina","North Carolina","Virginia","West Virginia","Pennsylvania","New York","Vermont",
+   "New Hampshire","Maine","Massachusetts","Connecticut","Rhode Island","New Jersey","Delaware",
+   "Maryland","Guam","Virgin Islands","American Samoa","Northern Mariana Islands"};
+  for(String st:us)if(tail.equalsIgnoreCase(st))return new String[]{"🇺🇸","USA ("+st+")"};
+  if(tail.toLowerCase().contains("region"))return new String[]{"🌍",tail};
+  return new String[]{"🌍",tail.isEmpty()?"—":tail};}
  void disaster(){
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   head.setBackground(grad(0xFF991B1B,0xFFEA580C,24));head.setElevation(dp(8));head.setPadding(dp(14),dp(14),dp(14),dp(14));
@@ -401,7 +461,13 @@ public class MainActivity extends Activity{
     TextView magT=tv("M"+String.format(Locale.ENGLISH,"%.1f",mag),14,0xFFFFFFFF,true);magT.setGravity(Gravity.CENTER);
     magT.setBackground(ovalGrad(mc));magT.setElevation(dp(3));r.addView(magT,new LinearLayout.LayoutParams(dp(52),dp(52)));
     LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);tt.setPadding(dp(11),0,dp(6),0);
-    tt.addView(tv((bd?"🇧🇩 বাংলাদেশ • ":"")+pr.optString("place"),bd?15:14,bd?0xFFFFFFFF:TEXT,true));tt.addView(tv(when,12,bd?0xFFFFE4E6:MUTED,false));if(bd)tt.addView(chip("🇧🇩 বাংলাদেশ",0xFFF42A41,0xFFFFFFFF));
+    String[] ctry=countryOf(pr.optString("place"),co.optDouble(1),co.optDouble(0));
+    TextView flagT=tv(ctry[0],26,0xFFFFFFFF,false);flagT.setGravity(Gravity.CENTER);
+    flagT.setBackground(glass(14));flagT.setPadding(dp(4),dp(6),dp(4),dp(6));
+    LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(dp(48),-2);fp.setMargins(dp(8),0,0,0);r.addView(flagT,fp);
+    tt.addView(tv((bd?"🇧🇩 বাংলাদেশ • ":"")+pr.optString("place"),bd?15:14,bd?0xFFFFFFFF:TEXT,true));
+    tt.addView(tv(ctry[0]+" "+ctry[1]+" • "+when,12,bd?0xFFFFE4E6:MUTED,true));
+    if(bd)tt.addView(chip("🇧🇩 বাংলাদেশ",0xFFF42A41,0xFFFFFFFF));
     r.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
     r.addView(chip("📍 "+Math.round(dist)+" km",isLight?0xFFE0F2FE:0xFF164E63,isLight?0xFF075985:0xFFBAE6FD));
     q.addView(r);shown++;}
@@ -518,7 +584,8 @@ public class MainActivity extends Activity{
    {"📍",0xFF14B8A6,"Places","search, GPS, favourite, recent"},
    {"⚙️",0xFF64748B,"Settings","°C/°F, Dark/Mid/Light/System, notification, auto update"},
    {"📴",0xFF94A3B8,"Offline","শেষ save করা আবহাওয়া দেখায়"},
-   {"🔄",0xFF059669,"Update","নতুন version এলে popup ও notification, app-এর ভিতরেই download/install"}};
+   {"🔄",0xFF059669,"Update","নতুন version এলে popup ও notification, app-এর ভিতরেই download/install"},
+   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৮টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী"}};
   for(Object[]x:feats)body.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],null,null));
   styledDialog("⭐",GOLD,"সব Feature",body);}
  void dialog(String emoji,int color,String title,String msg){LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
@@ -527,6 +594,41 @@ public class MainActivity extends Activity{
   Button ok=btn("OK",false);ok.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(8),0,0);body.addView(ok,lp);
   holder[0]=styledDialog(emoji,color,title,body);}
+
+ /** Cross-promotion card: actual app logo (rounded, prominent) with a small
+  *  serial badge overlaid, name, tagline and Open Now/Play Now button. */
+ LinearLayout promoCard(String serial,String name,String line,String button,int logoRes,String url){
+  LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);
+  c.setBackground(glass(18));c.setPadding(dp(12),dp(12),dp(12),dp(12));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(4),0,dp(4));c.setLayoutParams(lp);
+  c.setContentDescription(name+" — "+line+" — "+button);
+  LinearLayout top=new LinearLayout(this);top.setOrientation(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);
+  FrameLayout logoWrap=new FrameLayout(this);
+  LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(dp(58),dp(58));llp.setMargins(0,0,dp(12),0);
+  logoWrap.setLayoutParams(llp);
+  ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+  GradientDrawable logoBg=new GradientDrawable();logoBg.setColor(isLight?0xFFDFF3FF:0xFF0B2B4A);
+  logoBg.setCornerRadius(dp(14));logoBg.setStroke(dp(1),STROKE);logo.setBackground(logoBg);logo.setClipToOutline(true);
+  try{logo.setImageResource(logoRes);}catch(Exception ignored){}
+  logo.setContentDescription(name+" logo");
+  logoWrap.addView(logo,new FrameLayout.LayoutParams(-1,-1));
+  TextView ser=tv(serial,10,0xFF2A1A00,true);ser.setGravity(Gravity.CENTER);
+  GradientDrawable badgeBg=new GradientDrawable();badgeBg.setShape(GradientDrawable.OVAL);
+  badgeBg.setColor(GOLD);badgeBg.setStroke(dp(1),isLight?0xFFFFFFFF:0xFF0B2B4A);ser.setBackground(badgeBg);
+  FrameLayout.LayoutParams blp=new FrameLayout.LayoutParams(dp(20),dp(20));
+  blp.gravity=Gravity.TOP|Gravity.START;blp.setMargins(dp(-4),dp(-4),0,0);
+  logoWrap.setClipChildren(false);logoWrap.addView(ser,blp);top.setClipChildren(false);c.setClipChildren(false);top.addView(logoWrap);
+  LinearLayout texts=new LinearLayout(this);texts.setOrientation(LinearLayout.VERTICAL);
+  TextView nm=tv(name,16,TEXT,true);nm.setSingleLine(false);texts.addView(nm);
+  TextView ln=tv(line,13,MUTED,false);ln.setSingleLine(false);texts.addView(ln);
+  top.addView(texts,new LinearLayout.LayoutParams(0,-2,1));c.addView(top);
+  Button open=btn(button,button.equals("Play Now"));
+  LinearLayout.LayoutParams olp=new LinearLayout.LayoutParams(-1,dp(46));olp.setMargins(0,dp(10),0,0);
+  open.setLayoutParams(olp);
+  View.OnClickListener go=v->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}
+   catch(Exception e){toast("Download link খোলা যায়নি");}};
+  open.setOnClickListener(go);c.setClickable(true);c.setOnClickListener(go);
+  c.addView(open);return c;}
  void developer(){
   LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setGravity(Gravity.CENTER_HORIZONTAL);
   l.setBackground(grad(isLight?0xFF0B3552:0xFF0B2B4A,isLight?0xFF0E5E63:0xFF0A4A5E,26));l.setElevation(dp(10));
@@ -548,17 +650,23 @@ public class MainActivity extends Activity{
   TextView ac=chip("© 2026",0x33FFFFFF,0xFFFFFFFF);
   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-2,-2);ap.setMargins(dp(6),0,0,0);chips.addView(ac,ap);
   l.addView(chips);content.addView(l);
-  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","আরও app দেখুন ও download করুন"));
-  Object[][] apps={
-   {"💪",0xFF059669,"My Strength Builder","You are stronger than the urge.","Open Now","https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest"},
-   {"👣",0xFF0EA5E9,"My Step Counter","Walk daily, stay healthy.","Open Now","https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk"},
-   {"💰",0xFFF59E0B,"My Expense","Track easily, spend wisely.","Open Now","https://github.com/Mashrafe0274/MyExpense/releases/latest/download/MyExpense.apk"},
-   {"📊",0xFF8B5CF6,"My Social Tracker","All your social followers in one place.","Open Now","https://github.com/Mashrafe0274/MySocialTracker/releases/latest/download/MySocialTracker.apk"},
-   {"🎮",0xFFEF4444,"My Gaming App","Play, win, level up.","Play Now","https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"},
-   {"🧠",0xFF14B8A6,"My GK Master","Grow knowledge, be a Master.","Open Now","https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"}};
-  for(Object[]x:apps){Button b=btn((String)x[4],((String)x[4]).equals("Play Now"));b.setTextSize(12);
-   b.setOnClickListener(v->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse((String)x[5]))));
-   a.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],b,null));}
+  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৮টি app — button চাপলেই latest download খুলবে"));
+  a.addView(promoCard("1","My Strength Builder","You are stronger than the urge.","Open Now",
+   R.drawable.promo_strength_builder,"https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"));
+  a.addView(promoCard("2","My Step Counter","Walk daily, stay healthy.","Open Now",
+   R.drawable.promo_step_counter,"https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk"));
+  a.addView(promoCard("3","My Expense","Track easily, spend wisely.","Open Now",
+   R.drawable.promo_expense,"https://github.com/Mashrafe0274/MyExpense/releases/latest/download/MyExpense.apk"));
+  a.addView(promoCard("4","My Social Tracker","All your social followers in one place.","Open Now",
+   R.drawable.promo_social_tracker,"https://github.com/Mashrafe0274/MySocialTracker/releases/latest/download/MySocialTracker.apk"));
+  a.addView(promoCard("5","My Gaming App","Play, win, level up.","Play Now",
+   R.drawable.promo_gaming_app,"https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"));
+  a.addView(promoCard("6","My GK Master","Grow knowledge, be a Master.","Open Now",
+   R.drawable.promo_gk_master,"https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"));
+  a.addView(promoCard("8","My Calculator Pro","Fast, exact, professional.","Open Now",
+   R.drawable.promo_calculator_pro,"https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"));
+  a.addView(promoCard("9","My Theme","Dark wallpapers, themes and fonts.","Open Now",
+   R.drawable.promo_theme,"https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk"));
   content.addView(a);}
 
  void manualRefresh(){if(fetching){pendingRefresh=true;toast("Update হচ্ছে… শেষ হলেই আবার নতুন তথ্য আনব");return;}
@@ -734,5 +842,6 @@ public class MainActivity extends Activity{
    Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
    for(int i=0;i<v.length;i+=3){dot.setColor(0xFFFFFFFF);cv.drawCircle(xs[i],ys[i],dp(4),dot);
     dot.setColor(GOLD);cv.drawCircle(xs[i],ys[i],dp(2),dot);
-    cv.drawText(temp(v[i]),xs[i],ys[i]-dp(9),val);cv.drawText(l[i]+":00",xs[i],H-dp(7),txt);}}}
+    cv.drawText(temp(v[i]),xs[i],ys[i]-dp(9),val);
+    float lx=Math.max(pad+dp(14),Math.min(W-pad-dp(14),xs[i]));cv.drawText(l[i],lx,H-dp(7),txt);}}}
 }
