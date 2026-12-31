@@ -5,12 +5,20 @@ public class UpdateChecker{
  public static final String REPO="Mashrafe0274/MyWeatherApp";
  public interface Cb{void done(boolean newer,String ver,String notes,String url);}
  public static String cur(Context c){try{return c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionName;}catch(Exception e){return "1.0";}}
- static int cmp(String a,String b){String[]x=a.replace("v","").split("\\."),y=b.replace("v","").split("\\.");for(int i=0;i<Math.max(x.length,y.length);i++){int u=i<x.length?num(x[i]):0,v=i<y.length?num(y[i]):0;if(u!=v)return u-v;}return 0;}
+ static String norm(String a){return a==null?"":a.trim().replaceFirst("^[vV]","");} static int cmp(String a,String b){String[]x=norm(a).split("[^0-9]+"),y=norm(b).split("[^0-9]+");for(int i=0;i<Math.max(x.length,y.length);i++){int u=i<x.length?num(x[i]):0,v=i<y.length?num(y[i]):0;if(u!=v)return u-v;}return 0;}
  static int num(String s){try{return Integer.parseInt(s.replaceAll("[^0-9].*",""));}catch(Exception e){return 0;}}
- public static String http(String u)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();c.setConnectTimeout(12000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","MyWeatherApp");c.setRequestProperty("Accept","application/vnd.github+json");BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"));StringBuilder b=new StringBuilder();String l;while((l=r.readLine())!=null)b.append(l);return b.toString();}
+ public static String http(String u)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();c.setConnectTimeout(12000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","MyWeatherApp");c.setRequestProperty("Accept","application/vnd.github+json");if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"));StringBuilder b=new StringBuilder();String l;while((l=r.readLine())!=null)b.append(l);return b.toString();}
  public static String decode(String body){try{java.util.regex.Matcher m=java.util.regex.Pattern.compile("MSC1:([A-Za-z0-9+/=\\s]+?)(?:-->|$)").matcher(body==null?"":body);if(m.find())return new String(Base64.getDecoder().decode(m.group(1).replaceAll("\\s+","")),"UTF-8");}catch(Exception ignored){}return "নতুন version এসেছে।";}
- public static void check(Context ctx,Cb cb){new Thread(()->{try{JSONObject o=new JSONObject(http("https://api.github.com/repos/"+REPO+"/releases/latest"));String tag=o.optString("tag_name");String url="";JSONArray a=o.optJSONArray("assets");if(a!=null)for(int i=0;i<a.length();i++){JSONObject s=a.getJSONObject(i);if(s.optString("name").endsWith(".apk"))url=s.optString("browser_download_url");}
-  boolean newer=cmp(tag,cur(ctx))>0;String notes=decode(o.optString("body"));final String furl=url;
+ public static String[] fetchLatest()throws Exception{
+  try{JSONObject o=new JSONObject(http("https://api.github.com/repos/"+REPO+"/releases/latest"));String tag=norm(o.optString("tag_name"));String url="";JSONArray a=o.optJSONArray("assets");if(a!=null)for(int i=0;i<a.length();i++){JSONObject s=a.getJSONObject(i);if(s.optString("name").endsWith(".apk"))url=s.optString("browser_download_url");}
+   if(!tag.isEmpty())return new String[]{tag,decode(o.optString("body")),url.isEmpty()?"https://github.com/"+REPO+"/releases/download/v"+tag+"/MyWeatherApp.apk":url};}catch(Exception ignored){}
+  // Fallback when GitHub API is rate-limited/blocked: releases/latest redirects to .../releases/tag/vX.Y
+  HttpURLConnection c=(HttpURLConnection)new URL("https://github.com/"+REPO+"/releases/latest").openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","MyWeatherApp");
+  String loc=c.getHeaderField("Location");if(loc==null)throw new IOException("no redirect");
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("/releases/tag/v?([0-9]+(?:\\.[0-9]+)*)").matcher(loc);if(!m.find())throw new IOException("bad redirect "+loc);
+  String tag=m.group(1);return new String[]{tag,"নতুন version এসেছে।","https://github.com/"+REPO+"/releases/download/v"+tag+"/MyWeatherApp.apk"};}
+ public static void check(Context ctx,Cb cb){new Thread(()->{try{String[]r=fetchLatest();String tag=r[0],notes=r[1],url=r[2];
+  boolean newer=cmp(tag,cur(ctx))>0;final String furl=url;
   ctx.getSharedPreferences("w",0).edit().putString("upd_ver",newer?tag:"").putString("upd_notes",notes).putString("upd_url",url).apply();
   if(newer)notifyOnce(ctx,tag);
   ((Activity)ctx).runOnUiThread(()->cb.done(newer,tag,notes,furl));

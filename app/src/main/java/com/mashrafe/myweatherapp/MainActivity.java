@@ -80,7 +80,7 @@ public class MainActivity extends Activity{
   String cache=p.getString("cache","");if(!cache.isEmpty()){try{weather=new JSONObject(cache);fetchedAt=p.getLong("cacheAt",0);offline=true;}catch(Exception ignored){}}
   fetchAll();
   if(getIntent()!=null&&getIntent().getBooleanExtra("open_update",false))new Handler().postDelayed(this::showUpdate,4600);
-  else if(p.getBoolean("autoupd",true))new Handler().postDelayed(()->UpdateChecker.check(this,(n,v,notes,url)->{if(n)showUpdate();}),4600);
+  else if(p.getBoolean("autoupd",true))UpdateChecker.check(this,(n,v,notes,url)->{if(n)new Handler().postDelayed(this::showUpdate,4300);});
  }
  protected void onNewIntent(Intent i){super.onNewIntent(i);if(i.getBooleanExtra("open_update",false))showUpdate();}
  /** Go to another page, remembering where we came from so Back returns there.
