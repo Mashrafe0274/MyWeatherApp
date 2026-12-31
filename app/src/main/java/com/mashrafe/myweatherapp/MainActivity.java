@@ -26,7 +26,10 @@ public class MainActivity extends Activity{
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
  JSONObject weather,quake,yearQuake; volatile boolean fetching=false,refreshing=false,pendingRefresh=false;
  volatile boolean yearLoading=false; boolean yearError=false,yearMoreError=false;
- int yearGen=0,yearTotal=-1,yearNextOffset=1; final java.util.HashSet<String> yearIds=new java.util.HashSet<>();
+ int yearGen=0,yearTotal=-1,yearNextOffset=1;
+ String yearFilterDate=""; // yyyy-MM-dd in Asia/Dhaka, "" = whole year
+ String yearRangeStart="",yearRangeEnd=""; // UTC ISO range actually fetched
+ final java.util.HashSet<String> yearIds=new java.util.HashSet<>();
  // Race guards: only the newest fetch/search generation may apply results.
  volatile int fetchGen=0,searchGen=0; double fetchLat=999,fetchLon=999;
  boolean gpsActive=false; LocationListener gpsListener=null; Handler gpsH=new Handler(Looper.getMainLooper()); Runnable gpsTimeout=null;
@@ -161,6 +164,8 @@ public class MainActivity extends Activity{
     yearNextOffset=(yf==null?0:yf.length())+1;
     yearTotal=b.getInt("yearTotal",-1);
     yearSnapshotEnd=b.getString("yearSnapshotEnd","");
+    yearFilterDate=b.getString("yearFilterDate","");
+    yearRangeStart=b.getString("yearRangeStart","");yearRangeEnd=b.getString("yearRangeEnd","");
    }catch(Exception ignored){yearQuake=null;}
   }
   UpdateChecker.schedule(this);splash();
@@ -216,6 +221,8 @@ public class MainActivity extends Activity{
   out.putString("placeSearch",placeSearch);out.putIntArray("pageScroll",pageScroll);
   out.putInt("yearRenderLimit",yearRenderLimit);out.putInt("yearTotal",yearTotal);
   out.putString("yearSnapshotEnd",yearSnapshotEnd);
+  out.putString("yearFilterDate",yearFilterDate);
+  out.putString("yearRangeStart",yearRangeStart);out.putString("yearRangeEnd",yearRangeEnd);
   if(yearQuake!=null){String yq=yearQuake.toString();
    if(yq.length()<400000)out.putString("yearQuake",yq);}}
  public void onConfigurationChanged(android.content.res.Configuration cfg){
@@ -703,9 +710,75 @@ public class MainActivity extends Activity{
   if(countryCache.size()>600)countryCache.clear();
   countryCache.put(key,r);return r;}
 
+
+ /** Bangla numerals for serials/dates: 123 -> ১২৩. */
+ String bnNum(long n){String e=String.valueOf(n);StringBuilder b=new StringBuilder();
+  for(int i=0;i<e.length();i++){char c=e.charAt(i);
+   b.append(c>='0'&&c<='9'?(char)('\u09E6'+c-'0'):c);}return b.toString();}
+ static final TimeZone DHAKA=TimeZone.getTimeZone("Asia/Dhaka");
+ String[] BN_DAYS={"রবিবার","সোমবার","মঙ্গলবার","বুধবার","বৃহস্পতিবার","শুক্রবার","শনিবার"};
+ String[] BN_MONTHS={"জানুয়ারি","ফেব্রুয়ারি","মার্চ","এপ্রিল","মে","জুন","জুলাই","আগস্ট","সেপ্টেম্বর","অক্টোবর","নভেম্বর","ডিসেম্বর"};
+ /** yyyy-MM-dd of an instant in Asia/Dhaka — the grouping/search date. */
+ String dhakaDateKey(long t){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+  f.setTimeZone(DHAKA);return f.format(new Date(t));}
+ /** "আজ — বুধবার, ৩১ ডিসেম্বর ২০২৬" / "গতকাল — ..." / "মঙ্গলবার, ৩০ ডিসেম্বর ২০২৬". */
+ String bnDateHeader(String key){
+  try{SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+   in.setTimeZone(DHAKA);Date dt=in.parse(key);
+   Calendar cal=Calendar.getInstance(DHAKA);cal.setTime(dt);
+   String label=BN_DAYS[cal.get(Calendar.DAY_OF_WEEK)-1]+", "
+    +bnNum(cal.get(Calendar.DAY_OF_MONTH))+" "+BN_MONTHS[cal.get(Calendar.MONTH)]
+    +" "+bnNum(cal.get(Calendar.YEAR));
+   String today=dhakaDateKey(System.currentTimeMillis());
+   Calendar y=Calendar.getInstance(DHAKA);y.add(Calendar.DAY_OF_MONTH,-1);
+   String yesterday=dhakaDateKey(y.getTimeInMillis());
+   if(key.equals(today))return "আজ — "+label;
+   if(key.equals(yesterday))return "গতকাল — "+label;
+   return label;
+  }catch(Exception e){return key;}}
+ long quakeTime(JSONObject feat){JSONObject pr=feat==null?null:feat.optJSONObject("properties");
+  return pr==null?0:pr.optLong("time",0);}
+ /** Date section header row above a group of earthquake cards. */
+ void addDateHeader(LinearLayout parent,String key,int count,boolean loadedOnly){
+  LinearLayout h=new LinearLayout(this);h.setOrientation(LinearLayout.HORIZONTAL);
+  h.setGravity(Gravity.CENTER_VERTICAL);
+  h.setBackground(grad(isLight?0xFF0369A1:0xFF0B3552,isLight?0xFF0E7490:0xFF0A4A5E,16));
+  h.setElevation(dp(4));h.setPadding(dp(12),dp(8),dp(12),dp(8));
+  LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);
+  hp.setMargins(0,dp(10),0,dp(2));h.setLayoutParams(hp);
+  TextView t=tv("📅 "+bnDateHeader(key),14,0xFFFFFFFF,true);
+  h.addView(t,new LinearLayout.LayoutParams(0,-2,1));
+  if(count>0)h.addView(chip((loadedOnly?"লোড করা ":"")+bnNum(count)+"টা",GOLD,0xFF2A1A00));
+  parent.addView(h);}
+ /** Render quakes newest-first grouped by Asia/Dhaka date, with Bangla
+  *  serials starting at startSerial. At most limit cards. Returns shown. */
+ int addGroupedQuakes(LinearLayout parent,java.util.List<JSONObject> feats,
+   int startSerial,int limit,boolean loadedOnly){
+  // Count per date across the whole provided list for the header chip.
+  java.util.HashMap<String,Integer> counts=new java.util.HashMap<>();
+  for(JSONObject f:feats){long t=quakeTime(f);if(t<=0)continue;
+   String k=dhakaDateKey(t);Integer c=counts.get(k);counts.put(k,c==null?1:c+1);}
+  int shown=0;String curKey=null;int idx=0;
+  for(JSONObject f:feats){
+   if(shown>=limit)break;idx++;
+   long t=quakeTime(f);String k=t>0?dhakaDateKey(t):"";
+   if(!k.equals(curKey)){curKey=k;
+    if(!k.isEmpty()){Integer c=counts.get(k);
+     addDateHeader(parent,k,c==null?0:c,loadedOnly);}}
+   if(addQuakeCard(parent,f,true,startSerial+idx-1))shown++;}
+  return shown;}
+ /** UTC ISO instant for a Dhaka calendar date start (00:00 Asia/Dhaka). */
+ String dhakaDayStartUtc(String key){
+  try{SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+   in.setTimeZone(DHAKA);Date dt=in.parse(key);
+   SimpleDateFormat out=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.ENGLISH);
+   out.setTimeZone(TimeZone.getTimeZone("UTC"));return out.format(dt);
+  }catch(Exception e){return key+"T00:00:00Z";}}
+ String utcIso(long t){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.ENGLISH);
+  f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.format(new Date(t));}
  /** One earthquake card: magnitude left, wide text, small flag once
   *  beside the country, distance chip below. False if data invalid. */
- boolean addQuakeCard(LinearLayout parent,JSONObject feat,boolean showYear){
+ boolean addQuakeCard(LinearLayout parent,JSONObject feat,boolean showYear,int serial){
   if(feat==null)return false;
   JSONObject pr=feat.optJSONObject("properties");
   JSONObject geo=feat.optJSONObject("geometry");
@@ -715,14 +788,25 @@ public class MainActivity extends Activity{
   if(!validCoords(qla,qlo))return false;
   boolean bd=isBD(pr.optString("place"),qla,qlo);
   double mag=pr.optDouble("mag"),dist=haversine(lat,lon,qla,qlo);
-  String when=new SimpleDateFormat(showYear?"dd MMM yyyy, h:mm a":"dd MMM, h:mm a",Locale.ENGLISH)
-   .format(new Date(pr.optLong("time")));
+  SimpleDateFormat whenFmt=new SimpleDateFormat(showYear?"dd MMM yyyy, h:mm a":"dd MMM, h:mm a",Locale.ENGLISH);
+  whenFmt.setTimeZone(DHAKA);
+  String when=whenFmt.format(new Date(pr.optLong("time")));
   int mc=mag>=6?0xFF991B1B:mag>=5?0xFFDC2626:mag>=4?0xFFF97316:0xFF059669;
   LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);r.setGravity(Gravity.CENTER_VERTICAL);
   r.setBackground(bd?grad(0xFF006A4E,0xFF7F1D1D,18):glass(18));if(bd)r.setElevation(dp(8));r.setPadding(dp(11),dp(10),dp(11),dp(10));
   LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,dp(4),0,dp(4));r.setLayoutParams(rp);
+  LinearLayout leftCol=new LinearLayout(this);leftCol.setOrientation(LinearLayout.VERTICAL);
+  leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
   TextView magT=tv("M"+String.format(Locale.ENGLISH,"%.1f",mag),14,0xFFFFFFFF,true);magT.setGravity(Gravity.CENTER);
-  magT.setBackground(ovalGrad(mc));magT.setElevation(dp(3));r.addView(magT,new LinearLayout.LayoutParams(dp(52),dp(52)));
+  magT.setBackground(ovalGrad(mc));magT.setElevation(dp(3));
+  leftCol.addView(magT,new LinearLayout.LayoutParams(dp(52),dp(52)));
+  if(serial>0){TextView serT=tv("নং "+bnNum(serial),11,0xFF2A1A00,true);serT.setGravity(Gravity.CENTER);
+   GradientDrawable serBg=new GradientDrawable();serBg.setShape(GradientDrawable.OVAL);
+   serBg.setColor(GOLD);serT.setBackground(serBg);serT.setPadding(dp(7),dp(2),dp(7),dp(2));
+   LinearLayout.LayoutParams serLp=new LinearLayout.LayoutParams(-2,-2);
+   serLp.setMargins(0,dp(5),0,0);leftCol.addView(serT,serLp);
+   serT.setContentDescription("সিরিয়াল নম্বর "+bnNum(serial));}
+  r.addView(leftCol,new LinearLayout.LayoutParams(dp(58),-2));
   LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);tt.setPadding(dp(12),0,0,0);
   String[] ctry=countryOf(pr.optString("place"),qla,qlo);
   TextView placeT=tv(pr.optString("place"),bd?15:14,bd?0xFFFFFFFF:TEXT,true);
@@ -754,22 +838,34 @@ public class MainActivity extends Activity{
   if(reset){yearError=false;yearMoreError=false;yearQuake=null;yearTotal=-1;yearNextOffset=1;yearIds.clear();
    yearRenderLimit=100;
    // Freeze the list at first fetch so new quakes cannot shift pages.
-   yearSnapshotEnd=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss",Locale.ENGLISH)
-    .format(new Date());}
+   // Range is in UTC; a picked date means that Asia/Dhaka calendar day.
+   long nowMs=System.currentTimeMillis();
+   yearSnapshotEnd=utcIso(nowMs);
+   if(!yearFilterDate.isEmpty()){
+    yearRangeStart=dhakaDayStartUtc(yearFilterDate);
+    long dayStartMs=nowMs;
+    try{SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+     in.setTimeZone(DHAKA);dayStartMs=in.parse(yearFilterDate).getTime();
+    }catch(Exception ignored){}
+    yearRangeEnd=utcIso(Math.min(dayStartMs+24L*60*60*1000,nowMs));
+   }else{
+    int yrNow=Calendar.getInstance(DHAKA).get(Calendar.YEAR);
+    yearRangeStart=dhakaDayStartUtc(yrNow+"-01-01");
+    yearRangeEnd=yearSnapshotEnd;}}
   else yearMoreError=false;
-  final int gen=++yearGen;final int yr=Calendar.getInstance().get(Calendar.YEAR);
+  final int gen=++yearGen;final String rangeStart=yearRangeStart,rangeEnd=yearRangeEnd;
   final int offset=yearNextOffset;
   // Total count in parallel; failure only hides the total, never the list.
   if(reset)new Thread(()->{try{
     String c=UpdateChecker.http("https://earthquake.usgs.gov/fdsnws/event/1/count"
-     +"?starttime="+yr+"-01-01&endtime="+yearSnapshotEnd+"&minmagnitude=2.5",8000,10000).trim();
+     +"?starttime="+rangeStart+"&endtime="+rangeEnd+"&minmagnitude=2.5",8000,10000).trim();
     final int total=Integer.parseInt(c);
-    runOnUiThread(()->{if(gen==yearGen&&total>0){yearTotal=total;if(page==7)render();}});
+    runOnUiThread(()->{if(gen==yearGen&&total>=0){yearTotal=total;if(page==7)render();}});
    }catch(Exception ignored){}}).start();
   new Thread(()->{JSONArray pageF=null;
    for(int attempt=0;attempt<2&&pageF==null;attempt++){
     try{String url="https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson"
-      +"&starttime="+yr+"-01-01&endtime="+yearSnapshotEnd
+      +"&starttime="+rangeStart+"&endtime="+rangeEnd
       +"&minmagnitude=2.5&orderby=time&limit=100&offset="+offset;
      JSONObject q=new JSONObject(UpdateChecker.http(url,8000,12000));
      pageF=q.optJSONArray("features");
@@ -792,6 +888,38 @@ public class MainActivity extends Activity{
      }catch(Exception e){if(yearQuake==null)yearError=true;else yearMoreError=true;}}
     if(page==7)render();});
   }).start();}
+
+ /** Pick one Asia/Dhaka date (this year, up to today) and fetch only
+  *  that day's M2.5+ earthquakes from USGS server-side. */
+ void pickQuakeDate(){
+  Calendar now=Calendar.getInstance(DHAKA);
+  int y=now.get(Calendar.YEAR),m=now.get(Calendar.MONTH),d=now.get(Calendar.DAY_OF_MONTH);
+  if(!yearFilterDate.isEmpty())try{
+   String[] a=yearFilterDate.split("-");
+   y=Integer.parseInt(a[0]);m=Integer.parseInt(a[1])-1;d=Integer.parseInt(a[2]);
+  }catch(Exception ignored){}
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+  body.addView(tv("যে তারিখের ভূমিকম্প দেখতে চান বাছুন। তারিখ বাংলাদেশ সময় (Asia/Dhaka) অনুযায়ী ধরা হবে, শুধু M2.5 বা তার বড় ভূমিকম্প আসবে।",
+   13,TEXT,false));
+  DatePicker dpk=new DatePicker(this);dpk.setCalendarViewShown(false);
+  Calendar jan1=Calendar.getInstance(DHAKA);
+  jan1.set(now.get(Calendar.YEAR),0,1,0,0,0);jan1.set(Calendar.MILLISECOND,0);
+  dpk.setMinDate(jan1.getTimeInMillis());
+  dpk.setMaxDate(System.currentTimeMillis());
+  dpk.init(y,m,d,null);
+  body.addView(dpk);
+  final AlertDialog[] holder=new AlertDialog[1];
+  Button go=btn("📅 এই তারিখের ভূমিকম্প দেখুন",true);
+  go.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   String key=String.format(Locale.ENGLISH,"%04d-%02d-%02d",
+    dpk.getYear(),dpk.getMonth()+1,dpk.getDayOfMonth());
+   setYearFilter(key);});
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.setMargins(0,dp(8),0,0);body.addView(go,lp);
+  holder[0]=styledDialog("📅",ACCENT,"তারিখ দিয়ে খুঁজুন",body);}
+ void setYearFilter(String key){
+  yearFilterDate=key==null?"":key;
+  pageScroll[7]=0;fetchYearQuakes();render();}
  void yearQuakesPage(){
   int yr=Calendar.getInstance().get(Calendar.YEAR);
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
@@ -799,39 +927,67 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.setMargins(dp(14),dp(7),dp(14),dp(7));head.setLayoutParams(hp);
   head.addView(iconCircle("🌍",0xFF7C2D12,52));
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv(yr+" সালের সব M2.5+ ভূমিকম্প",19,0xFFFFFFFF,true));
-  ht.addView(tv("১ জানুয়ারি থেকে এখন পর্যন্ত • শুধু M2.5 বা তার বড় • নতুনটা আগে • Source: USGS",12,0xFFFFE4E6,false));
+  boolean filtered=!yearFilterDate.isEmpty();
+  ht.addView(tv(filtered?"📅 "+bnDateHeader(yearFilterDate)
+   :bnNum(yr)+" সালের সব M2.5+ ভূমিকম্প",19,0xFFFFFFFF,true));
+  ht.addView(tv(filtered
+   ?"শুধু এই তারিখের ভূমিকম্প • বাংলাদেশ সময় (Asia/Dhaka) অনুযায়ী • নতুনটা আগে • Source: USGS"
+   :"১ জানুয়ারি থেকে এখন পর্যন্ত • তারিখ অনুযায়ী সাজানো, সিরিয়াল নম্বরসহ • নতুনটা আগে • Source: USGS",
+   12,0xFFFFE4E6,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));content.addView(head);
   LinearLayout q=card();
   addBtn(q,"← ফিরে যান",false,v->onBackPressed());
+  // Date search: pick a date, or jump to today/yesterday; clear = all year.
+  addBtn(q,"📅 তারিখ বেছে খুঁজুন",true,v->pickQuakeDate());
+  LinearLayout quick=new LinearLayout(this);quick.setOrientation(LinearLayout.HORIZONTAL);
+  String todayKey=dhakaDateKey(System.currentTimeMillis());
+  Calendar yCal=Calendar.getInstance(DHAKA);yCal.add(Calendar.DAY_OF_MONTH,-1);
+  String yKey=dhakaDateKey(yCal.getTimeInMillis());
+  Button bToday=btn("আজ",false);bToday.setOnClickListener(v->setYearFilter(todayKey));
+  Button bYday=btn("গতকাল",false);bYday.setOnClickListener(v->setYearFilter(yKey));
+  LinearLayout.LayoutParams qlp=new LinearLayout.LayoutParams(0,-2,1);
+  qlp.setMargins(0,dp(5),dp(4),dp(5));quick.addView(bToday,qlp);
+  LinearLayout.LayoutParams qlp2=new LinearLayout.LayoutParams(0,-2,1);
+  qlp2.setMargins(dp(4),dp(5),0,dp(5));quick.addView(bYday,qlp2);
+  q.addView(quick);
+  if(filtered)addBtn(q,"✕ তারিখের খোঁজ বাদ দিয়ে সব তারিখ দেখুন",false,
+   v->setYearFilter(""));
   if(yearQuake==null&&!yearLoading&&!yearError)fetchYearQuakes();
   if(yearQuake==null&&yearLoading)
-   q.addView(row("⏳",0xFF64748B,"এই বছরের তালিকা লোড হচ্ছে…","সবচেয়ে নতুন ১০০টা আগে আনা হচ্ছে",new ProgressBar(this),null));
+   q.addView(row("⏳",0xFF64748B,filtered?"এই তারিখের তালিকা লোড হচ্ছে…":"এই বছরের তালিকা লোড হচ্ছে…",
+    "সবচেয়ে নতুন ১০০টা আগে আনা হচ্ছে",new ProgressBar(this),null));
   else if(yearQuake==null){
    q.addView(row("⚠️",0xFFDC2626,"তালিকা আনা যায়নি","Internet দেখে আবার চেষ্টা করুন",null,null));
    addBtn(q,"↻ আবার চেষ্টা করুন",true,v->{fetchYearQuakes();render();});}
   else{JSONArray f=yearQuake.optJSONArray("features");
    int loaded=f==null?0:f.length();
    q.addView(sectionHead("🌍",0xFFDC2626,
-    yearTotal>0?"মোট "+yearTotal+"টা ভূমিকম্প":"এই বছরের ভূমিকম্প",
-    "এখন "+loaded+"টা দেখানো হচ্ছে • বাংলাদেশেরটা সবুজ-লাল card-এ আলাদা"));
-   int shown=0;
+    yearTotal>=0?(filtered?"এই তারিখে মোট ":"মোট ")+bnNum(yearTotal)+"টা ভূমিকম্প"
+     :(filtered?"এই তারিখের ভূমিকম্প":"এই বছরের ভূমিকম্প"),
+    "এখন "+bnNum(loaded)+"টা লোড করা • তারিখ অনুযায়ী, সিরিয়াল নম্বরসহ • বাংলাদেশেরটা সবুজ-লাল card-এ"));
+   java.util.List<JSONObject> feats=new ArrayList<>();
+   if(f!=null)for(int i=0;i<f.length();i++){
+    JSONObject fo=f.optJSONObject(i);if(fo!=null)feats.add(fo);}
+   // Date-grouped, Bangla serials continuous across pages (১, ২, … ১০১…).
    // Render at most yearRenderLimit cards at once — never hundreds (#4).
-   if(f!=null)for(int i=0;i<f.length()&&shown<yearRenderLimit;i++)
-    if(addQuakeCard(q,f.optJSONObject(i),true))shown++;
-   if(shown==0)q.addView(row("✅",0xFF059669,"এই বছর কোনো ভূমিকম্প নেই","M2.5+ ভূমিকম্পের তথ্য নেই",null,null));
+   int shown=addGroupedQuakes(q,feats,1,yearRenderLimit,true);
+   if(shown==0){q.addView(row("✅",0xFF059669,
+     filtered?"এই তারিখে কোনো M2.5+ ভূমিকম্প নেই":"এই বছর কোনো ভূমিকম্প নেই",
+     filtered?bnDateHeader(yearFilterDate)+" তারিখে M2.5 বা তার বড় ভূমিকম্পের তথ্য নেই"
+      :"M2.5+ ভূমিকম্পের তথ্য নেই",null,null));
+    if(filtered)addBtn(q,"✕ সব তারিখের তালিকা দেখুন",true,v->setYearFilter("")); }
    boolean hasMore=yearTotal<0||loaded<yearTotal;
    boolean renderCapped=shown>=yearRenderLimit&&loaded>shown;
    if(yearLoading)
     q.addView(row("⏳",0xFF64748B,"আরো লোড হচ্ছে…","পরের ১০০টা আনা হচ্ছে",new ProgressBar(this),null));
    else if(yearMoreError){
-    q.addView(row("⚠️",0xFFDC2626,"পরের তালিকা আনা যায়নি","আগের "+loaded+"টা ঠিক আছে, আবার চেষ্টা করুন",null,null));
+    q.addView(row("⚠️",0xFFDC2626,"পরের তালিকা আনা যায়নি","আগের "+bnNum(loaded)+"টা ঠিক আছে, আবার চেষ্টা করুন",null,null));
     addBtn(q,"↻ আবার চেষ্টা করুন",true,v->{fetchYearPage(false);render();});}
    else if(renderCapped)
-    addBtn(q,"আরো কার্ড দেখুন — আরো "+(loaded-shown)+"টা লোড করা আছে",true,
+    addBtn(q,"আরো কার্ড দেখুন — আরো "+bnNum(loaded-shown)+"টা লোড করা আছে",true,
      v->{yearRenderLimit+=100;render();});
    else if(hasMore&&loaded>0)
-    addBtn(q,"আরো দেখুন"+(yearTotal>loaded?" — বাকি "+(yearTotal-loaded)+"টা":""),true,
+    addBtn(q,"আরো দেখুন"+(yearTotal>loaded?" — বাকি "+bnNum(yearTotal-loaded)+"টা":""),true,
      v->{yearRenderLimit+=100;fetchYearPage(false);render();});
    addBtn(q,"↻ নতুন করে লোড করুন",false,v->{fetchYearQuakes();render();});}
   content.addView(q);}
@@ -845,7 +1001,7 @@ public class MainActivity extends Activity{
   ht.addView(tv("Information ও Alert — ভূমিকম্প আগে থেকে নিশ্চিত বলা যায় না। হওয়ার পর USGS তথ্য এলে এখানে magnitude, জায়গা ও দূরত্ব দেখাবে।",12,0xFFFFE4E6,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));content.addView(head);
   LinearLayout q=card();
-  String qSub="শেষ ২৪ ঘণ্টা • সবচেয়ে নতুন ১০টা • M2.5+ • Source: USGS"
+  String qSub="শেষ ২৪ ঘণ্টা • সবচেয়ে নতুন ১০টা • তারিখ অনুযায়ী, সিরিয়াল নম্বরসহ • M2.5+ • Source: USGS"
    +(quakeFetchedAt>0?" • তথ্য: "+fmtDateTime(quakeFetchedAt):"");
   q.addView(sectionHead("🌍",0xFFDC2626,"সাম্প্রতিক ভূমিকম্প",qSub));
   if(quake!=null&&quakeFetchedAt>0
@@ -860,14 +1016,13 @@ public class MainActivity extends Activity{
     fetchError.isEmpty()?"Internet দেখে আবার চেষ্টা করুন":fetchError,null,null));
    addBtn(q,"↻ আবার চেষ্টা করুন",true,v->manualRefresh());}
   else{JSONArray f=quake.optJSONArray("features");
-   // Exactly the newest 10 (feed is newest-first); Bangladesh cards
-   // are highlighted and moved first only WITHIN those 10 (#27).
-   java.util.List<Integer> order=new ArrayList<>();
-   if(f!=null)for(int i=0;i<Math.min(10,f.length());i++)order.add(i);
-   if(f!=null)order.sort((a,b)->{boolean ba=quakeIsBD(f.optJSONObject(a)),bb2=quakeIsBD(f.optJSONObject(b));
-    return ba==bb2?Integer.compare(a,b):(ba?-1:1);});
-   int shown=0;
-   if(f!=null)for(int oi:order)if(addQuakeCard(q,f.optJSONObject(oi),false))shown++;
+   // Exactly the newest 10, newest first, grouped by Asia/Dhaka date
+   // with Bangla serials ১–১০; Bangladesh cards stay green-red in place.
+   java.util.List<JSONObject> feats=new ArrayList<>();
+   if(f!=null)for(int i=0;i<Math.min(10,f.length());i++){
+    JSONObject fo=f.optJSONObject(i);if(fo!=null)feats.add(fo);}
+   feats.sort((a,b)->Long.compare(quakeTime(b),quakeTime(a)));
+   int shown=addGroupedQuakes(q,feats,1,10,false);
    if(shown==0)q.addView(row("✅",0xFF059669,"কোনো বড় ভূমিকম্প নেই","শেষ ২৪ ঘণ্টায় M2.5+ ভূমিকম্পের তথ্য নেই",null,null));
    if(quakeFetching)q.addView(row("⏳",0xFF64748B,"নতুন তথ্য আনা হচ্ছে…",
     "আগের তালিকাই দেখানো হচ্ছে",new ProgressBar(this),null));
@@ -1481,8 +1636,8 @@ public class MainActivity extends Activity{
    {"🌡️",0xFFF97316,"Details","বাতাস, আর্দ্রতা, চাপ, মেঘ, UV, সূর্যোদয়-সূর্যাস্ত, চাঁদ",0},
    {"📅",0xFF8B5CF6,"Forecast","২৪ ঘণ্টার graph (বৃষ্টির barসহ) ও hourly card, ৭ দিনের forecast",1},
    {"🔔",0xFFF59E0B,"Alert","বৃষ্টি, ঝড়, বজ্রপাত, তাপ, ঠান্ডা, কুয়াশা, ভূমিকম্প — background-এও যাচাই",5},
-   {"⚠️",0xFFEF4444,"Disaster","নতুন ১০টা ভূমিকম্প, বাংলাদেশেরটা আলাদা সবুজ-লাল card-এ, দূরত্ব ও গভীরতা",2},
-   {"🌍",0xFFDC2626,"See All ভূমিকম্প","এই বছরের সব M2.5+ ভূমিকম্প, ১০০টা করে page ধরে",7},
+   {"⚠️",0xFFEF4444,"Disaster","নতুন ১০টা ভূমিকম্প তারিখ অনুযায়ী সিরিয়াল নম্বরসহ, বাংলাদেশেরটা আলাদা সবুজ-লাল card-এ, দূরত্ব ও গভীরতা",2},
+   {"🌍",0xFFDC2626,"See All ভূমিকম্প","এই বছরের সব M2.5+ ভূমিকম্প তারিখ অনুযায়ী সিরিয়াল নম্বরসহ, তারিখ বেছে খোঁজা যায়, ১০০টা করে page ধরে",7},
    {"🌐",0xFF0369A1,"Live দুর্যোগ","GDACS থেকে ঘূর্ণিঝড়, বন্যা, আগ্নেয়গিরি, খরা, দাবানল",2},
    {"🛡️",0xFF059669,"নিরাপত্তা Guide","দুর্যোগে কী করবেন + জরুরি 999",2},
    {"📍",0xFF14B8A6,"Places","বাংলা/English search, GPS, favourite (নাম বদলানো যায়), recent",3},
