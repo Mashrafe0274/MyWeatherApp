@@ -2,7 +2,7 @@ package com.mashrafe.myweatherapp;
 import android.Manifest;import android.app.*;import android.content.*;import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.*;import android.graphics.drawable.GradientDrawable;import android.location.*;
-import android.net.Uri;import android.os.*;import android.text.*;import android.view.*;import android.widget.*;
+import android.net.Uri;import android.os.*;import android.text.*;import android.view.*;import android.widget.*;import android.window.*;
 import org.json.*;import java.net.URLEncoder;import java.text.SimpleDateFormat;import java.util.*;
 
 /** My Weather App v1.2 — back goes to the previous page, exit only from Home.
@@ -12,7 +12,12 @@ import org.json.*;import java.net.URLEncoder;import java.text.SimpleDateFormat;i
  *  sources (Open-Meteo / USGS) and the update system are unchanged. */
 public class MainActivity extends Activity{
  SharedPreferences p; LinearLayout root,content; int page=0;
- ArrayDeque<Integer> backStack=new ArrayDeque<>(); // pages visited, for Back
+ // Literal visit history: every real page change (tabs, menu, search,
+ // tiles, Places select -> Home, Developer/Settings) pushes the page left,
+ // Home included. No cap, no de-duplication: Back pops the exact previous
+ // page. Re-tapping the current page is not a change, so it pushes nothing.
+ ArrayDeque<Integer> backStack=new ArrayDeque<>();
+ boolean splashShowing=false; Handler splashH; Runnable splashRun;
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
  JSONObject weather,quake; volatile boolean fetching=false,refreshing=false,pendingRefresh=false; TextView refreshBtn,placeView; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  Handler autoH=new Handler(Looper.getMainLooper());
@@ -75,6 +80,11 @@ public class MainActivity extends Activity{
   if(age<1.8)return "🌑 অমাবস্যা";if(age<7.4)return "🌒 বাঁকা চাঁদ";if(age<9.2)return "🌓 অর্ধচাঁদ";if(age<14.8)return "🌔 বাড়ন্ত চাঁদ";if(age<16.6)return "🌕 পূর্ণিমা";if(age<22.1)return "🌖 কমন্ত চাঁদ";if(age<23.9)return "🌗 অর্ধচাঁদ";return "🌘 বাঁকা চাঁদ";}
 
  protected void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("w",0);theme();
+  // Predictive Back (Android 13+): the system gesture/button no longer
+  // reaches the deprecated onBackPressed() on its own, so register the
+  // callback explicitly and route it to the same literal-stack logic.
+  if(Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+   OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::onBackPressed);
   place=p.getString("place","Dhaka");lat=Double.parseDouble(p.getString("lat","23.8103"));lon=Double.parseDouble(p.getString("lon","90.4125"));
   fahrenheit=p.getBoolean("fahrenheit",false);
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},3);
@@ -91,16 +101,27 @@ public class MainActivity extends Activity{
   if(!fetching&&System.currentTimeMillis()-fetchedAt>5*60*1000)fetchAll(true);
   autoH.removeCallbacks(autoRun);autoH.postDelayed(autoRun,15*60*1000);}
  protected void onPause(){autoH.removeCallbacks(autoRun);super.onPause();}
- /** Go to another page, remembering where we came from so Back returns there.
-  *  Re-tapping the current page just refreshes it (no history entry). */
+ /** The ONLY page-change path. Every transition in the app (bottom tabs,
+  *  menu, feature search, quick tiles, alert banner, Places/GPS select to
+  *  Home, menu Developer Info to Settings) goes through here, so the page
+  *  being left is always pushed first. Same-page taps/refreshes and
+  *  in-place showMain() re-renders (theme/unit/favourite changes) are not
+  *  transitions and push nothing. */
  void goPage(int idx){if(idx!=page){backStack.push(page);page=idx;}showMain();}
- /** Back: previous page first; with no history a non-Home page goes Home;
-  *  the app exits only from Home. Dialogs handle Back themselves (dismiss). */
+ /** Back, literal stack: splash Back just finishes the splash (never
+  *  exits); otherwise pop the exact previous page; history empty on a
+  *  non-Home page goes straight Home; exit only when history is empty
+  *  AND the current page is Home. Dialogs dismiss themselves first. */
  public void onBackPressed(){
-  while(!backStack.isEmpty()&&backStack.peek()==page)backStack.pop();
+  if(splashShowing){finishSplash();return;}
   if(!backStack.isEmpty()){page=backStack.pop();showMain();}
   else if(page!=0){page=0;showMain();}
   else super.onBackPressed();}
+ /** End the splash exactly once, cancelling its timer so it can never
+  *  re-render over a page the user has already navigated to. */
+ void finishSplash(){if(!splashShowing)return;splashShowing=false;
+  if(splashH!=null&&splashRun!=null)splashH.removeCallbacks(splashRun);
+  showMain();}
 
  /** Rich gradient sky behind everything, with soft glowing orbs. */
  class BgView extends View{BgView(Context c){super(c);}
@@ -116,7 +137,7 @@ public class MainActivity extends Activity{
  FrameLayout framed(View main){FrameLayout f=new FrameLayout(this);f.addView(new BgView(this),new FrameLayout.LayoutParams(-1,-1));
   f.addView(main,new FrameLayout.LayoutParams(-1,-1));return f;}
 
- void splash(){theme();LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setGravity(Gravity.CENTER);l.setPadding(dp(34),dp(30),dp(34),dp(30));
+ void splash(){splashShowing=true;theme();LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setGravity(Gravity.CENTER);l.setPadding(dp(34),dp(30),dp(34),dp(30));
   FrameLayout ring=new FrameLayout(this);ring.setBackground(ovalGrad(GOLD));ring.setPadding(dp(4),dp(4),dp(4),dp(4));ring.setElevation(dp(10));
   ImageView iv=new ImageView(this);iv.setImageResource(R.mipmap.ic_launcher);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
   iv.setClipToOutline(true);iv.setOutlineProvider(new ViewOutlineProvider(){public void getOutline(View v,Outline o){o.setOval(0,0,v.getWidth(),v.getHeight());}});
@@ -129,9 +150,9 @@ public class MainActivity extends Activity{
   ProgressBar pb=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);pb.setMax(100);
   pb.setProgressTintList(ColorStateList.valueOf(GOLD));pb.setProgressBackgroundTintList(ColorStateList.valueOf(STROKE));
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(8));lp.setMargins(0,dp(24),0,0);l.addView(pb,lp);
-  setContentView(framed(l));Handler h=new Handler();long start=System.currentTimeMillis();
-  Runnable r=new Runnable(){public void run(){int pr=(int)Math.min(100,(System.currentTimeMillis()-start)/40);pb.setProgress(pr);if(pr<100)h.postDelayed(this,50);else showMain();}};
-  h.post(r);l.setOnClickListener(v->{h.removeCallbacks(r);showMain();});}
+  setContentView(framed(l));splashH=new Handler(Looper.getMainLooper());long start=System.currentTimeMillis();
+  splashRun=new Runnable(){public void run(){int pr=(int)Math.min(100,(System.currentTimeMillis()-start)/40);pb.setProgress(pr);if(pr<100)splashH.postDelayed(this,50);else finishSplash();}};
+  splashH.post(splashRun);l.setOnClickListener(v->finishSplash());}
 
  void showMain(){theme();root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
   // glass top bar
