@@ -4,6 +4,7 @@ import org.json.*;import java.io.*;import java.net.*;import java.util.Base64;
 public class UpdateChecker{
  public static final String REPO="Mashrafe0274/MyWeatherApp";
  public interface Cb{void done(boolean newer,String ver,String notes,String url);}
+ public static volatile long lastAssetSize=0;
  public static String cur(Context c){try{PackageInfo pi=c.getPackageManager().getPackageInfo(c.getPackageName(),0);return pi.versionName==null?"1.0":pi.versionName;}catch(Exception e){return "1.0";}}
  static String norm(String a){return a==null?"":a.trim().replaceFirst("^[vV]","");}
  static boolean validVer(String a){return norm(a).matches("[0-9]+(\\.[0-9]+)*");}
@@ -17,9 +18,10 @@ public class UpdateChecker{
     &&url.getPath().startsWith("/"+REPO+"/releases/download/")
     &&url.getPath().endsWith(".apk");
   }catch(Exception e){return false;}}
- public static String http(String u)throws Exception{
+ public static String http(String u)throws Exception{return http(u,12000,15000);}
+ public static String http(String u,int connectMs,int readMs)throws Exception{
   HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
-  c.setConnectTimeout(12000);c.setReadTimeout(15000);
+  c.setConnectTimeout(connectMs);c.setReadTimeout(readMs);
   c.setRequestProperty("User-Agent","MyWeatherApp");
   c.setRequestProperty("Accept","application/vnd.github+json");
   c.setUseCaches(false);c.setRequestProperty("Cache-Control","no-cache");
@@ -44,8 +46,10 @@ public class UpdateChecker{
   try{JSONObject o=new JSONObject(http("https://api.github.com/repos/"+REPO+"/releases/latest"));
    String tag=norm(o.optString("tag_name"));String url="";
    JSONArray a=o.optJSONArray("assets");
+   long assetSize=0;
    if(a!=null)for(int i=0;i<a.length();i++){JSONObject s=a.optJSONObject(i);if(s==null)continue;
-    if("MyWeatherApp.apk".equals(s.optString("name")))url=s.optString("browser_download_url");}
+    if("MyWeatherApp.apk".equals(s.optString("name"))){url=s.optString("browser_download_url");assetSize=s.optLong("size",0);}}
+   lastAssetSize=assetSize;
    if(validVer(tag))return new String[]{tag,decode(o.optString("body")),
     validUrl(url)?url:fallbackUrl(tag)};
   }catch(Exception ignored){}
@@ -70,13 +74,14 @@ public class UpdateChecker{
    boolean newer=validVer(tag)&&cmp(tag,cur(ctx))>0;
    ctx.getSharedPreferences("w",0).edit()
     .putString("upd_ver",newer?tag:"").putString("upd_notes",notes)
-    .putString("upd_url",url).putLong("upd_checked",System.currentTimeMillis()).apply();
+    .putString("upd_url",url).putLong("upd_checked",System.currentTimeMillis())
+    .putLong("upd_size",lastAssetSize).apply();
    if(newer)notifyOnce(ctx,tag);
    if(cb!=null&&ctx instanceof Activity)
     ((Activity)ctx).runOnUiThread(()->cb.done(newer,tag,notes,url));
   }catch(Exception e){
    if(cb!=null&&ctx instanceof Activity)
-    ((Activity)ctx).runOnUiThread(()->cb.done(false,"","",""));}}).start();}
+    ((Activity)ctx).runOnUiThread(()->cb.done(false,"__error__","",""));}}).start();}
  static void notifyOnce(Context ctx,String ver){
   SharedPreferences p=ctx.getSharedPreferences("w",0);
   if(ver.equals(p.getString("notified","")))return;
@@ -94,11 +99,25 @@ public class UpdateChecker{
    .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("My Weather App update")
    .setContentText("Version "+ver+" এসেছে — দেখতে চাপুন")
    .setContentIntent(pi).setAutoCancel(true).build();
-  try{nm.notify(88,n);p.edit().putString("notified",ver).apply();}
+  try{nm.notify(88,n);
+   if(Build.VERSION.SDK_INT<33||ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+    p.edit().putString("notified",ver).apply();}
   catch(Exception ignored){}}
+ public static boolean backgroundWanted(Context ctx){
+  SharedPreferences p=ctx.getSharedPreferences("w",0);
+  if(!p.getBoolean("notif",true))return p.getBoolean("autoupd",true);
+  return p.getBoolean("autoupd",true)||p.getBoolean("alert_quake",true)
+   ||p.getBoolean("alert_rain",true)||p.getBoolean("alert_storm",true)
+   ||p.getBoolean("alert_lightning",true)||p.getBoolean("alert_heat",true)
+   ||p.getBoolean("alert_cold",true)||p.getBoolean("alert_fog",true);}
  public static void schedule(Context ctx){
   AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
   if(am==null)return;
+  if(!backgroundWanted(ctx)){
+   Intent ci=new Intent(ctx,UpdateReceiver.class);
+   PendingIntent cpi=PendingIntent.getBroadcast(ctx,9,ci,
+    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+   am.cancel(cpi);return;}
   Intent i=new Intent(ctx,UpdateReceiver.class);
   PendingIntent pi=PendingIntent.getBroadcast(ctx,9,i,
    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -108,7 +127,9 @@ public class UpdateChecker{
  static int dp(Activity a,int v){return (int)(v*a.getResources().getDisplayMetrics().density);}
  /** Fully opaque solid dialog card (never see-through). */
  static AlertDialog opaqueDialog(Activity act,String title,LinearLayout body){
-  boolean light="Light".equals(act.getSharedPreferences("w",0).getString("theme","Dark"));
+  String th=act.getSharedPreferences("w",0).getString("theme","Dark");
+  boolean sysDark=(act.getResources().getConfiguration().uiMode&32)!=0;
+  boolean light="Light".equals(th)||("System".equals(th)&&!sysDark);
   GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
    light?new int[]{0xFFFFFFFF,0xFFEFF8FF}:new int[]{0xFF0B2E4A,0xFF063B3A});
   bg.setCornerRadius(dp(act,26));
@@ -126,6 +147,11 @@ public class UpdateChecker{
    d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
    d.getWindow().setDimAmount(0.72f);}
   d.show();return d;}
+ static int dialogText(Activity act){
+  String th=act.getSharedPreferences("w",0).getString("theme","Dark");
+  boolean sysDark=(act.getResources().getConfiguration().uiMode&32)!=0;
+  boolean light="Light".equals(th)||("System".equals(th)&&!sysDark);
+  return light?0xFF0B2B3D:0xFFFFFFFF;}
  static Button solidBtn(Activity act,String s){
   Button b=new Button(act);b.setText(s);b.setAllCaps(false);b.setTextSize(14);
   b.setTypeface(Typeface.DEFAULT_BOLD);b.setTextColor(0xFFFFFFFF);
@@ -137,7 +163,7 @@ public class UpdateChecker{
   LinearLayout body=new LinearLayout(act);body.setOrientation(LinearLayout.VERTICAL);
   TextView msg=new TextView(act);
   msg.setText("Update download/install যাচাই হয়নি। Internet দেখে আবার চেষ্টা করুন, অথবা Browser থেকে সরাসরি download করুন।");
-  msg.setTextSize(14);msg.setTextColor(0xFFFFFFFF);body.addView(msg);
+  msg.setTextSize(14);msg.setTextColor(dialogText(act));body.addView(msg);
   final AlertDialog[] holder=new AlertDialog[1];
   Button browser=solidBtn(act,"🌐 Browser-এ download করুন");
   browser.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
@@ -156,13 +182,15 @@ public class UpdateChecker{
   final String furl=validUrl(url)?url:(validVer(ver)?fallbackUrl(ver):"");
   if(furl.isEmpty()){downloadError(act,ver);return;}
   if(Build.VERSION.SDK_INT>=26&&!act.getPackageManager().canRequestPackageInstalls()){
-   Toast.makeText(act,"Install-এর অনুমতি দিন, তারপর আবার Update চাপুন",Toast.LENGTH_LONG).show();
+   act.getSharedPreferences("w",0).edit().putString("pending_install_ver",ver)
+    .putString("pending_install_url",furl).apply();
+   Toast.makeText(act,"Install-এর অনুমতি দিন — ফিরে এলেই Update আবার দেখাবে",Toast.LENGTH_LONG).show();
    try{act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
     Uri.parse("package:"+act.getPackageName())));}catch(Exception ignored){}
    return;}
   LinearLayout body=new LinearLayout(act);body.setOrientation(LinearLayout.VERTICAL);
   TextView msg=new TextView(act);msg.setText("Update download হচ্ছে… 0%");
-  msg.setTextSize(14);msg.setTextColor(0xFFFFFFFF);msg.setGravity(Gravity.CENTER);
+  msg.setTextSize(14);msg.setTextColor(dialogText(act));msg.setGravity(Gravity.CENTER);
   body.addView(msg);
   ProgressBar pb=new ProgressBar(act,null,android.R.attr.progressBarStyleHorizontal);
   pb.setMax(100);
@@ -177,15 +205,22 @@ public class UpdateChecker{
   holder[0]=opaqueDialog(act,"⬇️ Update download",body);
   holder[0].setCancelable(false);
   new Thread(()->{File f=new File(act.getCacheDir(),"update.apk");
-   try{HttpURLConnection c=(HttpURLConnection)new URL(furl).openConnection();
+   try{long have=f.exists()?f.length():0;
+    HttpURLConnection c=(HttpURLConnection)new URL(furl).openConnection();
     c.setInstanceFollowRedirects(true);c.setConnectTimeout(15000);
     c.setReadTimeout(30000);c.setRequestProperty("User-Agent","MyWeatherApp");
-    if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
-    long total=c.getContentLengthLong();
-    InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(f);
-    byte[]buf=new byte[16384];int n;long got=0;
+    if(have>0)c.setRequestProperty("Range","bytes="+have+"-");
+    int code=c.getResponseCode();
+    boolean append=have>0&&code==206;
+    if(code!=200&&code!=206)throw new IOException("HTTP "+code);
+    long total=c.getContentLengthLong()+(append?have:0);
+    long expected=act.getSharedPreferences("w",0).getLong("upd_size",0);
+    if(expected>0)total=expected;
+    InputStream in=c.getInputStream();
+    FileOutputStream out=new FileOutputStream(f,append);
+    byte[]buf=new byte[16384];int n;long got=append?have:0;
     while((n=in.read(buf))>0){
-     if(cancelled[0]){out.close();in.close();c.disconnect();f.delete();return;}
+     if(cancelled[0]){out.close();in.close();c.disconnect();return;} // partial kept for resume
      out.write(buf,0,n);got+=n;
      if(total>0){int pct=(int)Math.min(100,got*100/total);
       act.runOnUiThread(()->{pb.setProgress(pct);
@@ -196,17 +231,39 @@ public class UpdateChecker{
     FileInputStream fis=new FileInputStream(f);
     int m1=fis.read(),m2=fis.read();fis.close();
     if(m1!='P'||m2!='K')throw new IOException("not apk");
-    PackageInfo ai=act.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(),0);
+    long expectedSize=act.getSharedPreferences("w",0).getLong("upd_size",0);
+    if(expectedSize>0&&f.length()!=expectedSize)throw new IOException("size mismatch");
+    // SHA-256 of the downloaded file (recorded for integrity).
+    java.security.MessageDigest md=java.security.MessageDigest.getInstance("SHA-256");
+    try(FileInputStream hf=new FileInputStream(f)){byte[]hb=new byte[16384];int hn;
+     while((hn=hf.read(hb))>0)md.update(hb,0,hn);}
+    StringBuilder hex=new StringBuilder();
+    for(byte bb:md.digest())hex.append(String.format("%02x",bb));
+    act.getSharedPreferences("w",0).edit().putString("upd_sha256",hex.toString()).apply();
+    int sigFlags=Build.VERSION.SDK_INT>=28
+     ?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
+    PackageInfo ai=act.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(),sigFlags);
     if(ai==null||!act.getPackageName().equals(ai.packageName)
       ||ai.versionName==null||cmp(ai.versionName,cur(act))<=0)
      throw new IOException("package/version mismatch");
+    // Signing certificate must match the installed app exactly.
+    PackageInfo mine=act.getPackageManager().getPackageInfo(act.getPackageName(),sigFlags);
+    java.util.Set<String> aSigs=new java.util.HashSet<>(),mSigs=new java.util.HashSet<>();
+    if(Build.VERSION.SDK_INT>=28){
+     if(ai.signingInfo!=null)for(android.content.pm.Signature sg:ai.signingInfo.getApkContentsSigners())aSigs.add(sg.toCharsString());
+     if(mine.signingInfo!=null)for(android.content.pm.Signature sg:mine.signingInfo.getApkContentsSigners())mSigs.add(sg.toCharsString());
+    }else{
+     if(ai.signatures!=null)for(android.content.pm.Signature sg:ai.signatures)aSigs.add(sg.toCharsString());
+     if(mine.signatures!=null)for(android.content.pm.Signature sg:mine.signatures)mSigs.add(sg.toCharsString());}
+    if(aSigs.isEmpty()||!aSigs.equals(mSigs))
+     throw new IOException("signature mismatch");
     act.runOnUiThread(()->{if(holder[0]!=null)holder[0].dismiss();
      Intent i=new Intent(Intent.ACTION_VIEW);
      i.setDataAndType(ShareProvider.uriFor(act,f),
       "application/vnd.android.package-archive");
      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
      act.startActivity(i);});
-   }catch(Exception e){f.delete();
+   }catch(Exception e){/* partial file kept so retry can resume */
     if(!cancelled[0])act.runOnUiThread(()->{
      if(holder[0]!=null)holder[0].dismiss();downloadError(act,ver);});}
   }).start();}

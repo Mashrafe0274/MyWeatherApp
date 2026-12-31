@@ -21,7 +21,8 @@ public class ShareProvider extends ContentProvider {
         if(!f.exists()) throw new FileNotFoundException(name);
         return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY);
     }
-    @Override public String getType(Uri uri){ return "image/png"; }
+    @Override public String getType(Uri uri){ String n=uri.getLastPathSegment();
+        return n!=null&&n.endsWith(".apk")?"application/vnd.android.package-archive":"image/png"; }
     @Override public Cursor query(Uri u,String[] p,String s,String[] a,String o){ return null; }
     @Override public Uri insert(Uri u,ContentValues v){ return null; }
     @Override public int delete(Uri u,String s,String[] a){ return 0; }

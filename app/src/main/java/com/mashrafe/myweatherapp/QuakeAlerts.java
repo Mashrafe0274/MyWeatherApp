@@ -85,25 +85,53 @@ public class QuakeAlerts{
     return new String[]{flagEmoji(iso),name};}
   for(String st:US_STATES)if(stripped.equals(st.toLowerCase(Locale.ENGLISH)))
    return new String[]{"🇺🇸","USA ("+st+")"};
-  // Substring match (e.g. "south of the Fiji Islands",
-  // "off the coast of Oregon", "Fiji region"): longest name wins so
-  // "Democratic Republic of the Congo" beats "Congo".
-  String[] best=null;int bestLen=0;
+  // Substring match on WORD BOUNDARIES only ("south of the Fiji
+  // Islands", "off the coast of Oregon"), longest name wins so
+  // "Democratic Republic of the Congo" beats "Congo" and "Nigeria"
+  // never matches "Niger". A US state name of equal length beats a
+  // country (Georgia the state, not Georgia the country).
+  String[] best=null;int bestLen=0;boolean bestIsState=false;
   for(String[]m:ALIASES){String n=m[0].toLowerCase(Locale.ENGLISH);
-   if(low.contains(n)&&n.length()>bestLen){bestLen=n.length();
+   if(containsWord(low,n)&&n.length()>bestLen){bestLen=n.length();bestIsState=false;
     best=new String[]{flagEmoji(m[1]),m[0]};}}
   for(String iso:Locale.getISOCountries()){
    String name=new Locale("",iso).getDisplayCountry(Locale.ENGLISH);
    String n=name.toLowerCase(Locale.ENGLISH);
-   if(n.length()>=4&&low.contains(n)&&n.length()>bestLen){bestLen=n.length();
+   if(n.length()>=4&&containsWord(low,n)&&n.length()>bestLen){bestLen=n.length();bestIsState=false;
     best=new String[]{flagEmoji(iso),name};}}
   for(String st:US_STATES){String n=st.toLowerCase(Locale.ENGLISH);
-   if(low.contains(n)&&n.length()>bestLen){bestLen=n.length();
+   if(containsWord(low,n)&&(n.length()>bestLen||(n.length()==bestLen&&!bestIsState))){
+    bestLen=n.length();bestIsState=true;
     best=new String[]{"🇺🇸","USA ("+st+")"};}}
   return best;}
+ static boolean containsWord(String text,String word){
+  int i=text.indexOf(word);
+  while(i>=0){
+   boolean leftOk=i==0||!Character.isLetter(text.charAt(i-1));
+   int e=i+word.length();
+   boolean rightOk=e>=text.length()||!Character.isLetter(text.charAt(e));
+   if(leftOk&&rightOk)return true;
+   i=text.indexOf(word,i+1);}
+  return false;}
+ static final String[] BD_PLACES={"Dhaka","Chattogram","Chittagong","Khulna",
+  "Rajshahi","Barishal","Barisal","Sylhet","Rangpur","Mymensingh","Cumilla",
+  "Comilla","Narayanganj","Gazipur","Cox's Bazar","Coxs Bazar","Jessore",
+  "Jashore","Bogra","Bogura","Dinajpur","Tangail","Faridpur","Pabna",
+  "Noakhali","Feni","Brahmanbaria","Kushtia","Satkhira","Patuakhali",
+  "Bandarban","Rangamati","Khagrachhari","Srimangal","Habiganj",
+  "Moulvibazar","Sunamganj","Netrokona","Jamalpur","Sherpur","Kurigram",
+  "Lalmonirhat","Nilphamari","Gaibandha","Chapainawabganj","Natore",
+  "Sirajganj","Naogaon","Joypurhat","Chuadanga","Meherpur","Narail",
+  "Magura","Jhenaidah","Bagerhat","Pirojpur","Jhalokati","Bhola",
+  "Barguna","Lakshmipur","Chandpur","Munshiganj","Manikganj","Narsingdi",
+  "Kishoreganj","Gopalganj","Madaripur","Shariatpur","Rajbari",
+  "Thakurgaon","Panchagarh"};
  public static boolean isBangladesh(String place,double la,double lo){
-  if(place!=null&&place.toLowerCase(Locale.ENGLISH).contains("bangladesh"))
-   return true;
+  if(place!=null){
+   String low=place.toLowerCase(Locale.ENGLISH);
+   if(low.contains("bangladesh"))return true;
+   for(String bn:BD_PLACES)
+    if(containsWord(low,bn.toLowerCase(Locale.ENGLISH)))return true;}
   // Explicit other country/state in the name beats the polygon.
   if(matchCountry(tail(place))!=null)return false;
   if(la<20.5||la>26.8||lo<87.9||lo>92.8)return false;
@@ -111,6 +139,10 @@ public class QuakeAlerts{
  /** Single flag + country name for a USGS place string. */
  public static String[] countryOf(String place,double la,double lo){
   if(isBangladesh(place,la,lo))return new String[]{"🇧🇩","বাংলাদেশ"};
+  // "Georgia" is both a US state and a country — coordinates decide.
+  if("Georgia".equals(tail(place))){
+   if(lo<-60)return new String[]{"🇺🇸","USA (Georgia)"};
+   if(lo>35&&lo<50)return new String[]{"🇬🇪","Georgia"};}
   String[] m=matchCountry(tail(place));
   if(m==null&&place!=null)m=matchCountry(place);
   if(m!=null)return m;
@@ -141,12 +173,17 @@ public class QuakeAlerts{
    if(Double.isNaN(mag)||Double.isNaN(qla)||Double.isNaN(qlo))continue;
    boolean bd=isBangladesh(pr.optString("place"),qla,qlo);
    double dist=haversine(lat,lon,qla,qlo);
-   if(bd?(mag<3.5):(mag<5||dist>1500))continue;
+   // Bangladesh quakes alert at M3.5+, others at M5+ — but only within
+   // 1500 km of the selected place either way.
+   if(dist>1500||mag<(bd?3.5:5))continue;
    String id=pr.optString("code")+":"+pr.optLong("time");
    if(id.equals(":0"))id=feat.optString("id");
    if(id.isEmpty()||ids.contains(id))continue;
-   ids.add(id);changed=true;
-   if(notify(ctx,bd,mag,pr.optString("place"),dist,id))sent++;}
+   // Only remember it as alerted if the notification really posted.
+   // If permission is off, it stays un-alerted and can still arrive
+   // after the user grants permission.
+   if(notify(ctx,bd,mag,pr.optString("place"),dist,id)){
+    ids.add(id);changed=true;sent++;}}
   if(changed){
    while(ids.size()>200)ids.remove(0);
    p.edit().putString("quakeAlertedIds",String.join("\n",ids))
@@ -188,7 +225,78 @@ public class QuakeAlerts{
    try{lo=Double.parseDouble(p.getString("lon","90.4125"));}catch(Exception e){lo=90.4125;}
    JSONObject q=new JSONObject(UpdateChecker.http(
     "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson?_="
-    +System.currentTimeMillis()));
+    +System.currentTimeMillis(),8000,10000));
+   p.edit().putString("quake_cache",q.toString())
+    .putLong("quake_cache_at",System.currentTimeMillis()).apply();
    check(ctx,q,la,lo);
+  }catch(Exception ignored){}}
+}
+
+/** Background weather alerts (rain/storm/lightning/heat/cold/fog) for the
+ *  selected place, called from the alarm/boot receiver. Same thresholds
+ *  and toggles as the in-app alert; deduped per day+type+severity, and
+ *  only marked sent when the notification really posts. */
+class WeatherAlerts{
+ static void fetchAndCheck(Context ctx){
+  SharedPreferences p=ctx.getSharedPreferences("w",0);
+  if(!p.getBoolean("notif",true))return;
+  boolean any=false;
+  for(String k:new String[]{"rain","storm","lightning","heat","cold","fog"})
+   if(p.getBoolean("alert_"+k,true))any=true;
+  if(!any)return;
+  double la,lo;
+  try{la=Double.parseDouble(p.getString("lat","23.8103"));}catch(Exception e){la=23.8103;}
+  try{lo=Double.parseDouble(p.getString("lon","90.4125"));}catch(Exception e){lo=90.4125;}
+  String pl=p.getString("place","Dhaka");
+  try{
+   String url="https://api.open-meteo.com/v1/forecast?latitude="+la+"&longitude="+lo
+    +"&current=temperature_2m,weather_code,wind_speed_10m,wind_gusts_10m"
+    +"&daily=precipitation_probability_max&timezone=auto&forecast_days=1&_="
+    +System.currentTimeMillis();
+   JSONObject w=new JSONObject(UpdateChecker.http(url,8000,10000));
+   JSONObject c=w.optJSONObject("current");if(c==null)return;
+   int code=c.optInt("weather_code");
+   double t=c.optDouble("temperature_2m",Double.NaN);
+   double wind=c.optDouble("wind_speed_10m",0),gust=c.optDouble("wind_gusts_10m",0);
+   double rainP=-1;
+   JSONObject d=w.optJSONObject("daily");
+   if(d!=null){JSONArray rp=d.optJSONArray("precipitation_probability_max");
+    if(rp!=null&&rp.length()>0&&!rp.isNull(0))rainP=rp.optDouble(0,-1);}
+   String key=null,msg=null;int sev=1;
+   if(code>=95){key="lightning";msg="বজ্রপাতসহ বৃষ্টি হচ্ছে। খোলা জায়গা ও গাছের নিচে থাকবেন না।";}
+   else if(wind>=50||gust>=70){key="storm";sev=wind>=75||gust>=100?2:1;
+    msg="প্রবল বাতাস/ঝড়ের ঝুঁকি। বাইরে সাবধানে চলুন।";}
+   else if(!Double.isNaN(t)&&t>=38){key="heat";sev=t>=42?2:1;
+    msg="তাপপ্রবাহের ঝুঁকি। পানি পান করুন, রোদ এড়িয়ে চলুন।";}
+   else if(!Double.isNaN(t)&&t<=10){key="cold";sev=t<=5?2:1;
+    msg="শৈত্যপ্রবাহের ঝুঁকি। গরম কাপড় পরুন।";}
+   else if(code==45||code==48){key="fog";msg="ঘন কুয়াশা। রাস্তায় ধীরে চলুন।";}
+   else if(rainP>=80){key="rain";sev=rainP>=95?2:1;
+    msg="আজ ভারী বৃষ্টির সম্ভাবনা বেশি। ছাতা সঙ্গে রাখুন।";}
+   if(key==null||!p.getBoolean("alert_"+key,true))return;
+   String day=new java.text.SimpleDateFormat("yyyyMMdd",Locale.ENGLISH)
+    .format(new Date());
+   String dedupe=day+"|"+key+"|"+pl;
+   int prevSev=p.getInt("alerted_sev_"+dedupe.hashCode(),0);
+   if(sev<=prevSev)return; // same/worse already sent today; worse re-alerts
+   if(Build.VERSION.SDK_INT>=33&&ctx.checkSelfPermission(
+     Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+    return; // not marked: can still arrive after permission granted
+   NotificationManager nm=(NotificationManager)
+    ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+   if(nm==null)return;
+   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(
+    new NotificationChannel("weather","Weather Alert",
+     NotificationManager.IMPORTANCE_DEFAULT));
+   Intent i=new Intent(ctx,MainActivity.class);
+   i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+   PendingIntent pi=PendingIntent.getActivity(ctx,41,i,
+    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+   nm.notify(41,new Notification.Builder(ctx,"weather")
+    .setSmallIcon(R.mipmap.ic_launcher)
+    .setContentTitle("⚠️ Weather Alert — "+pl).setContentText(msg)
+    .setStyle(new Notification.BigTextStyle().bigText(msg))
+    .setContentIntent(pi).setAutoCancel(true).build());
+   p.edit().putInt("alerted_sev_"+dedupe.hashCode(),sev).apply();
   }catch(Exception ignored){}}
 }

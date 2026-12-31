@@ -20,7 +20,10 @@ public class UpdateReceiver extends BroadcastReceiver{
        .putLong("upd_checked",System.currentTimeMillis()).apply();
       UpdateChecker.notifyOnce(c,r[0]);}
     }catch(Exception ignored){}}
-   QuakeAlerts.fetchAndCheck(c);
+   if(c.getSharedPreferences("w",0).getBoolean("notif",true)
+     &&c.getSharedPreferences("w",0).getBoolean("alert_quake",true))
+    QuakeAlerts.fetchAndCheck(c);
+   WeatherAlerts.fetchAndCheck(c);
   }finally{pending.finish();}}).start();
  }
 }
