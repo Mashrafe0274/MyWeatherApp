@@ -18,7 +18,8 @@ public class MainActivity extends Activity{
  boolean splashShowing=false; Handler splashH; Runnable splashRun;
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
  JSONObject weather,quake,yearQuake; volatile boolean fetching=false,refreshing=false,pendingRefresh=false;
- volatile boolean yearLoading=false; boolean yearError=false; int yearShown=100,yearGen=0;
+ volatile boolean yearLoading=false; boolean yearError=false,yearMoreError=false;
+ int yearGen=0,yearTotal=-1,yearNextOffset=1; final java.util.HashSet<String> yearIds=new java.util.HashSet<>();
  // Race guards: only the newest fetch/search generation may apply results.
  volatile int fetchGen=0,searchGen=0; double fetchLat=999,fetchLon=999;
  boolean gpsActive=false; LocationListener gpsListener=null; Handler gpsH=new Handler(Looper.getMainLooper()); Runnable gpsTimeout=null;
@@ -553,18 +554,47 @@ public class MainActivity extends Activity{
   distLp.setMargins(0,dp(7),0,0);tt.addView(distT,distLp);
   r.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
   parent.addView(r);return true;}
- /** This year's earthquakes (M2.5+, USGS query since 1 January). */
- void fetchYearQuakes(){
-  if(yearLoading)return;yearLoading=true;yearError=false;final int gen=++yearGen;
-  final int yr=Calendar.getInstance().get(Calendar.YEAR);
-  new Thread(()->{boolean ok=false;
-   try{String url="https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson"
-     +"&starttime="+yr+"-01-01&minmagnitude=2.5&orderby=time&limit=20000";
-    JSONObject q=new JSONObject(UpdateChecker.http(url));
-    if(q.optJSONArray("features")!=null){yearQuake=q;ok=true;}
-   }catch(Exception ignored){}
-   final boolean fok=ok;
-   runOnUiThread(()->{if(gen!=yearGen)return;yearLoading=false;yearError=!fok;
+ /** This year's earthquakes (M2.5+, USGS since 1 January), loaded
+  *  server-side page by page (100 at a time, newest first). The whole
+  *  year is ~30,000 events / >14 MB, which must never be fetched in one
+  *  request on mobile data. Loaded pages stay cached in yearQuake. */
+ void fetchYearQuakes(){fetchYearPage(true);}
+ void fetchYearPage(boolean reset){
+  if(yearLoading)return;yearLoading=true;
+  if(reset){yearError=false;yearMoreError=false;yearQuake=null;yearTotal=-1;yearNextOffset=1;yearIds.clear();}
+  else yearMoreError=false;
+  final int gen=++yearGen;final int yr=Calendar.getInstance().get(Calendar.YEAR);
+  final int offset=yearNextOffset;
+  // Total count in parallel; failure only hides the total, never the list.
+  if(reset)new Thread(()->{try{
+    String c=UpdateChecker.http("https://earthquake.usgs.gov/fdsnws/event/1/count"
+     +"?starttime="+yr+"-01-01&minmagnitude=2.5").trim();
+    final int total=Integer.parseInt(c);
+    runOnUiThread(()->{if(gen==yearGen&&total>0){yearTotal=total;if(page==7)render();}});
+   }catch(Exception ignored){}}).start();
+  new Thread(()->{JSONArray pageF=null;
+   for(int attempt=0;attempt<2&&pageF==null;attempt++){
+    try{String url="https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson"
+      +"&starttime="+yr+"-01-01&minmagnitude=2.5&orderby=time&limit=100&offset="+offset;
+     JSONObject q=new JSONObject(UpdateChecker.http(url));
+     pageF=q.optJSONArray("features");
+    }catch(Exception ignored){pageF=null;
+     if(attempt==0)try{Thread.sleep(900);}catch(Exception ignored2){}}}
+   final JSONArray got=pageF;
+   runOnUiThread(()->{if(gen!=yearGen)return;yearLoading=false;
+    if(got==null){if(yearQuake==null)yearError=true;else yearMoreError=true;}
+    else{try{
+      if(yearQuake==null)yearQuake=new JSONObject().put("features",new JSONArray());
+      JSONArray all=yearQuake.optJSONArray("features");
+      for(int i=0;i<got.length();i++){JSONObject f=got.optJSONObject(i);if(f==null)continue;
+       JSONObject pr=f.optJSONObject("properties");
+       String id=f.optString("id");
+       if(id.isEmpty()&&pr!=null)id=pr.optLong("time")+"|"+pr.optString("place");
+       if(!id.isEmpty()&&!yearIds.add(id))continue; // no duplicates across pages
+       all.put(f);}
+      yearNextOffset=offset+got.length();
+      if(got.length()==0)yearTotal=all.length();
+     }catch(Exception e){if(yearQuake==null)yearError=true;else yearMoreError=true;}}
     if(page==7)render();});
   }).start();}
  void yearQuakesPage(){
@@ -580,23 +610,30 @@ public class MainActivity extends Activity{
   LinearLayout q=card();
   addBtn(q,"← ফিরে যান",false,v->onBackPressed());
   if(yearQuake==null&&!yearLoading&&!yearError)fetchYearQuakes();
-  if(yearLoading)q.addView(row("⏳",0xFF64748B,"এই বছরের তালিকা লোড হচ্ছে…","একটু অপেক্ষা করুন",null,null));
-  else if(yearError||yearQuake==null){
+  if(yearQuake==null&&yearLoading)
+   q.addView(row("⏳",0xFF64748B,"এই বছরের তালিকা লোড হচ্ছে…","সবচেয়ে নতুন ১০০টা আগে আনা হচ্ছে",new ProgressBar(this),null));
+  else if(yearQuake==null){
    q.addView(row("⚠️",0xFFDC2626,"তালিকা আনা যায়নি","Internet দেখে আবার চেষ্টা করুন",null,null));
-   addBtn(q,"↻ আবার চেষ্টা করুন",true,v->{yearError=false;fetchYearQuakes();render();});}
+   addBtn(q,"↻ আবার চেষ্টা করুন",true,v->{fetchYearQuakes();render();});}
   else{JSONArray f=yearQuake.optJSONArray("features");
-   int total=f==null?0:f.length();
-   JSONObject meta=yearQuake.optJSONObject("metadata");
-   int reported=meta==null?total:meta.optInt("count",total);
-   q.addView(sectionHead("🌍",0xFFDC2626,"মোট "+total+"টা ভূমিকম্প",
-    reported>total?"USGS-এ মোট "+reported+"টা, প্রথম "+total+"টা আনা হয়েছে":"বাংলাদেশেরটা সবুজ-লাল card-এ আলাদা করে দেখানো হয়েছে"));
+   int loaded=f==null?0:f.length();
+   q.addView(sectionHead("🌍",0xFFDC2626,
+    yearTotal>0?"মোট "+yearTotal+"টা ভূমিকম্প":"এই বছরের ভূমিকম্প",
+    "এখন "+loaded+"টা দেখানো হচ্ছে • বাংলাদেশেরটা সবুজ-লাল card-এ আলাদা"));
    int shown=0;
-   if(f!=null)for(int i=0;i<f.length()&&shown<yearShown;i++)
+   if(f!=null)for(int i=0;i<f.length();i++)
     if(addQuakeCard(q,f.optJSONObject(i),true))shown++;
    if(shown==0)q.addView(row("✅",0xFF059669,"এই বছর কোনো ভূমিকম্প নেই","M2.5+ ভূমিকম্পের তথ্য নেই",null,null));
-   if(total>shown)addBtn(q,"আরো দেখুন — বাকি "+(total-shown)+"টা",true,
-    v->{yearShown+=100;render();});
-   addBtn(q,"↻ নতুন করে লোড করুন",false,v->{yearQuake=null;yearShown=100;fetchYearQuakes();render();});}
+   boolean hasMore=yearTotal<0||loaded<yearTotal;
+   if(yearLoading)
+    q.addView(row("⏳",0xFF64748B,"আরো লোড হচ্ছে…","পরের ১০০টা আনা হচ্ছে",new ProgressBar(this),null));
+   else if(yearMoreError){
+    q.addView(row("⚠️",0xFFDC2626,"পরের তালিকা আনা যায়নি","আগের "+loaded+"টা ঠিক আছে, আবার চেষ্টা করুন",null,null));
+    addBtn(q,"↻ আবার চেষ্টা করুন",true,v->{fetchYearPage(false);render();});}
+   else if(hasMore&&loaded>0)
+    addBtn(q,"আরো দেখুন"+(yearTotal>loaded?" — বাকি "+(yearTotal-loaded)+"টা":""),true,
+     v->{fetchYearPage(false);render();});
+   addBtn(q,"↻ নতুন করে লোড করুন",false,v->{fetchYearQuakes();render();});}
   content.addView(q);}
  void disaster(){
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
@@ -616,7 +653,7 @@ public class MainActivity extends Activity{
      return ba==bb2?0:(ba?-1:1);});}
    if(f!=null)for(int oi=0;oi<order.size()&&shown<10;oi++){
     if(addQuakeCard(q,f.optJSONObject(order.get(oi)),false))shown++;}
-   addBtn(q,"সব দেখুন (See All) — এই বছরের সব ভূমিকম্প",true,v->{yearShown=100;goPage(7);});
+   addBtn(q,"সব দেখুন (See All) — এই বছরের সব ভূমিকম্প",true,v->goPage(7));
    if(shown==0)q.addView(row("✅",0xFF059669,"কোনো বড় ভূমিকম্প নেই","শেষ ২৪ ঘণ্টায় M2.5+ ভূমিকম্পের তথ্য নেই",null,null));}
   content.addView(q);
   Object[][] guides={
