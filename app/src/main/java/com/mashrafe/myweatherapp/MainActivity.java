@@ -50,6 +50,7 @@ public class MainActivity extends Activity{
   h.post(r);l.setOnClickListener(v->{h.removeCallbacks(r);showMain();});}
  void showMain(){theme();root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
   LinearLayout top=new LinearLayout(this);top.setOrientation(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(dp(14),dp(10),dp(14),dp(6));
+  Button menu=btn("☰",false);menu.setTextSize(18);menu.setOnClickListener(v->menuDialog());top.addView(menu);
   ImageView iv=new ImageView(this);iv.setImageResource(R.mipmap.ic_launcher);top.addView(iv,new LinearLayout.LayoutParams(dp(38),dp(38)));
   LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);tt.setPadding(dp(10),0,0,0);
   tt.addView(tv("My Weather App",19,TEXT,true));tt.addView(tv("📍 "+place,13,MUTED,false));top.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
@@ -60,6 +61,19 @@ public class MainActivity extends Activity{
   LinearLayout nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);nav.setBackground(bg(CARD,0));nav.setPadding(dp(4),dp(6),dp(4),dp(8));
   for(int i=0;i<tabs.length;i++){final int idx=i;Button b=new Button(this);b.setText(tabs[i]);b.setTextSize(11);b.setAllCaps(false);b.setTextColor(page==i?0xFFFFFFFF:MUTED);b.setBackground(bg(page==i?ACCENT:CARD,10));b.setOnClickListener(v->{page=idx;showMain();});nav.addView(b,new LinearLayout.LayoutParams(0,-2,1));}
   root.addView(nav);setContentView(root);render();}
+ void menuDialog(){String[] items={"🏠 Home","📅 Forecast","⚠️ Disaster / Earthquake","📍 Places / GPS","🔔 Alert Settings","⭐ সব Feature","⚙️ Settings","👨‍💻 Developer Info"};
+  new AlertDialog.Builder(this).setTitle("☰ Menu — সব Feature").setItems(items,(d,w)->{
+   if(w<5){page=w;showMain();}
+   else if(w==5)allFeatures();
+   else if(w==6){page=4;showMain();}
+   else{page=4;showMain();toast("Developer Info নিচে আছে");}}).setNegativeButton("বন্ধ করুন",null).show();}
+ void tiles(){LinearLayout l=card();l.addView(tv("⚡ Quick Menu",16,TEXT,true));
+  String[][] t={{"📅","Forecast","1"},{"⚠️","Disaster","2"},{"📍","Places","3"},{"⚙️","Settings","4"}};
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  for(String[]x:t){Button b=btn(x[0]+"\n"+x[1],false);b.setTextSize(13);int idx=Integer.parseInt(x[2]);
+   b.setOnClickListener(v->{page=idx;showMain();});
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(64),1);lp.setMargins(dp(3),dp(4),dp(3),dp(4));row.addView(b,lp);}
+  l.addView(row);content.addView(l);}
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
  void render(){if(content==null)return;content.removeAllViews();
   if(page==0)home();else if(page==1)forecast();else if(page==2)disaster();else if(page==3)places();else settings();}
@@ -71,10 +85,10 @@ public class MainActivity extends Activity{
    TextView big=tv(temp(c.optDouble("temperature_2m")),56,TEXT,true);big.setGravity(Gravity.CENTER);hero.addView(big);
    hero.addView(tv("অনুভূত "+temp(c.optDouble("apparent_temperature"))+"  •  📍 "+place,15,TEXT,false));
    JSONObject d=weather.optJSONObject("daily");
-   if(d!=null)hero.addView(tv("আজ সর্বোচ্চ "+temp(d.optJSONArray("temperature_2m_max").optDouble(0))+" • সর্বনিম্ন "+temp(d.optJSONArray("temperature_2m_min").optDouble(0))+" • বৃষ্টি "+d.optJSONArray("precipitation_probability_max").optInt(0)+"%",14,MUTED,false));
+   if(d!=null&&d.optJSONArray("temperature_2m_max")!=null)hero.addView(tv("আজ সর্বোচ্চ "+temp(d.optJSONArray("temperature_2m_max").optDouble(0))+" • সর্বনিম্ন "+temp(d.optJSONArray("temperature_2m_min").optDouble(0))+" • বৃষ্টি "+d.optJSONArray("precipitation_probability_max").optInt(0)+"%",14,MUTED,false));
    if(offline)hero.addView(tv("⚠️ Offline — শেষ save করা তথ্য ("+new SimpleDateFormat("dd MMM, h:mm a",Locale.ENGLISH).format(new Date(fetchedAt))+")",12,GOLD,false));
   }
-  content.addView(hero);
+  content.addView(hero);tiles();
   // alert banner from data
   if(c!=null){String alert=alertText(c);if(alert!=null){LinearLayout a=card();a.setBackground(bg(0xFF7C2D12,16));a.addView(tv("⚠️ Alert",16,0xFFFFFFFF,true));a.addView(tv(alert,14,0xFFFFFFFF,false));content.addView(a);}}
   // search feature
@@ -91,11 +105,11 @@ public class MainActivity extends Activity{
   if(t>=38)return "তাপপ্রবাহের ঝুঁকি। পানি পান করুন, রোদ এড়িয়ে চলুন।";
   if(t<=10)return "শৈত্যপ্রবাহের ঝুঁকি। গরম কাপড় পরুন।";
   if(code==45||code==48)return "ঘন কুয়াশা। রাস্তায় ধীরে চলুন।";
-  JSONObject d=weather.optJSONObject("daily");if(d!=null&&d.optJSONArray("precipitation_probability_max").optInt(0)>=80)return "আজ ভারী বৃষ্টির সম্ভাবনা বেশি। ছাতা সঙ্গে রাখুন।";
+  JSONObject d=weather.optJSONObject("daily");if(d!=null&&d.optJSONArray("precipitation_probability_max")!=null&&d.optJSONArray("precipitation_probability_max").optInt(0)>=80)return "আজ ভারী বৃষ্টির সম্ভাবনা বেশি। ছাতা সঙ্গে রাখুন।";
   return null;}
  void details(){JSONObject c=cur();if(c==null)return;LinearLayout l=card();l.addView(tv("🌡️ Details",17,TEXT,true));
   JSONObject d=weather.optJSONObject("daily");String sun="",uv="";
-  if(d!=null){sun="🌅 সূর্যোদয় "+timeOnly(d.optJSONArray("sunrise").optString(0))+" • 🌇 সূর্যাস্ত "+timeOnly(d.optJSONArray("sunset").optString(0));uv="☀️ UV Index (সর্বোচ্চ) "+Math.round(d.optJSONArray("uv_index_max").optDouble(0));}
+  if(d!=null&&d.optJSONArray("sunrise")!=null){sun="🌅 সূর্যোদয় "+timeOnly(d.optJSONArray("sunrise").optString(0))+" • 🌇 সূর্যাস্ত "+timeOnly(d.optJSONArray("sunset").optString(0));uv="☀️ UV Index (সর্বোচ্চ) "+Math.round(d.optJSONArray("uv_index_max").optDouble(0));}
   String[] rows={
    "💨 বাতাস "+Math.round(c.optDouble("wind_speed_10m"))+" km/h ("+windDir(c.optDouble("wind_direction_10m"))+") • ঝোড়ো "+Math.round(c.optDouble("wind_gusts_10m"))+" km/h",
    "💧 আর্দ্রতা "+c.optInt("relative_humidity_2m")+"%  •  🌧️ বৃষ্টি এখন "+c.optDouble("precipitation")+" mm",
@@ -122,7 +136,7 @@ public class MainActivity extends Activity{
    String now=new SimpleDateFormat("yyyy-MM-dd'T'HH",Locale.ENGLISH).format(new Date());int start=0;
    for(int i=0;i<times.length();i++)if(times.optString(i).startsWith(now)){start=i;break;}
    final double[] vals=new double[24];final String[] labs=new String[24];
-   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);labs[i]=timeOnly(times.optString(start+i)).substring(0,2);}
+   for(int i=0;i<24&&start+i<temps.length();i++){vals[i]=temps.optDouble(start+i);String tt=timeOnly(times.optString(start+i));labs[i]=tt.length()>=2?tt.substring(0,2):tt;}
    GraphView g=new GraphView(this,vals,labs,fahrenheit);l.addView(g,new LinearLayout.LayoutParams(-1,dp(170)));
    HorizontalScrollView hs=new HorizontalScrollView(this);LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
    for(int i=0;i<24&&start+i<temps.length();i++){LinearLayout cell=new LinearLayout(this);cell.setOrientation(LinearLayout.VERTICAL);cell.setGravity(Gravity.CENTER);cell.setPadding(dp(8),dp(6),dp(8),dp(6));
@@ -131,7 +145,7 @@ public class MainActivity extends Activity{
    hs.addView(row);l.addView(hs);}
   content.addView(l);
   LinearLayout w=card();w.addView(tv("৭ দিনের Forecast",17,TEXT,true));
-  if(d!=null){JSONArray days=d.optJSONArray("time");for(int i=0;i<days.length();i++){
+  if(d!=null&&d.optJSONArray("time")!=null){JSONArray days=d.optJSONArray("time");for(int i=0;i<days.length();i++){
    LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(6),0,dp(6));
    String day=i==0?"আজ":dayName(days.optString(i));
    row.addView(tv(day,15,TEXT,true),new LinearLayout.LayoutParams(0,-2,1.2f));
@@ -289,6 +303,8 @@ public class MainActivity extends Activity{
   if(mag<5||dist>1500)return;String id=pr.optString("code")+pr.optLong("time");
   if(id.equals(p.getString("quakeAlerted","")))return;p.edit().putString("quakeAlerted",id).apply();
   notify("🌍 ভূমিকম্প Alert","M"+String.format(Locale.ENGLISH,"%.1f",mag)+" • "+pr.optString("place")+" • প্রায় "+Math.round(dist)+" km দূরে",42);}
+ public void onRequestPermissionsResult(int req,String[] perms,int[] res){super.onRequestPermissionsResult(req,perms,res);
+  if(req==5&&res.length>0&&res[0]==PackageManager.PERMISSION_GRANTED)gps();}
  void showUpdate(){String ver=p.getString("upd_ver",""),notes=p.getString("upd_notes",""),url=p.getString("upd_url","");
   if(ver.isEmpty()){UpdateChecker.check(this,(n,v,nt,u)->{if(n)showUpdate();});return;}
   new AlertDialog.Builder(this).setTitle("🔄 নতুন Update: Version "+ver)
