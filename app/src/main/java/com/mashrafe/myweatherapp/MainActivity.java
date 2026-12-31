@@ -14,7 +14,7 @@ public class MainActivity extends Activity{
  SharedPreferences p; LinearLayout root,content; int page=0;
  ArrayDeque<Integer> backStack=new ArrayDeque<>(); // pages visited, for Back
  int BG1,BG2,BG3,CARD,CARD2,STROKE,TEXT,MUTED,ACCENT,ACCENT2,GOLD; boolean fahrenheit,isLight;
- JSONObject weather,quake; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
+ JSONObject weather,quake; volatile boolean fetching=false; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  String[] tabIcons={"🏠","📅","⚠️","📍","⚙️"};
  String[] tabNames={"Home","Forecast","Disaster","Places","Settings"};
 
@@ -231,6 +231,16 @@ public class MainActivity extends Activity{
     off.setPadding(0,dp(8),0,0);ov.addView(off);}}
   hero.addView(ov,new FrameLayout.LayoutParams(-1,-1));
   content.addView(hero);tiles();
+  int bdq=bdQuakeCount();
+  if(bdq>0){LinearLayout bb=new LinearLayout(this);bb.setOrientation(LinearLayout.HORIZONTAL);bb.setGravity(Gravity.CENTER_VERTICAL);
+   bb.setBackground(grad(0xFF006A4E,0xFFB91C1C,24));bb.setElevation(dp(10));bb.setPadding(dp(14),dp(12),dp(14),dp(12));
+   LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,-2);blp.setMargins(dp(14),dp(7),dp(14),dp(7));bb.setLayoutParams(blp);
+   bb.addView(iconCircle("🇧🇩",0xFF7F1D1D,50));
+   LinearLayout bt=new LinearLayout(this);bt.setOrientation(LinearLayout.VERTICAL);bt.setPadding(dp(11),0,0,0);
+   bt.addView(tv("🇧🇩 বাংলাদেশে ভূমিকম্প",17,0xFFFFFFFF,true));
+   bt.addView(tv("শেষ ২৪ ঘণ্টায় "+bdq+"টি — দেখতে চাপুন",13,0xFFFFE4E6,false));
+   bb.addView(bt,new LinearLayout.LayoutParams(0,-2,1));bb.addView(chevron());
+   bb.setClickable(true);bb.setOnClickListener(v->goPage(2));content.addView(bb);}
   if(c!=null){String alert=alertText(c);if(alert!=null){
    LinearLayout a=new LinearLayout(this);a.setOrientation(LinearLayout.HORIZONTAL);a.setGravity(Gravity.CENTER_VERTICAL);
    a.setBackground(grad(0xFFDC2626,0xFFF97316,24));a.setElevation(dp(8));a.setPadding(dp(14),dp(12),dp(14),dp(12));
@@ -353,6 +363,13 @@ public class MainActivity extends Activity{
   TextView src=tv("Source: Open-Meteo",12,MUTED,false);src.setPadding(0,dp(8),0,0);w.addView(src);content.addView(w);}
  String dayName(String date){try{Date dt=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH).parse(date);return new SimpleDateFormat("EEE dd MMM",Locale.ENGLISH).format(dt);}catch(Exception e){return date;}}
 
+ boolean isBD(String placeName,double la,double lo){
+  return (placeName!=null&&placeName.toLowerCase().contains("bangladesh"))
+   || (la>=20.5&&la<=26.8&&lo>=88.0&&lo<=92.8);}
+ int bdQuakeCount(){int n=0;if(quake==null)return 0;JSONArray f=quake.optJSONArray("features");if(f==null)return 0;
+  for(int i=0;i<f.length();i++){try{JSONObject pr=f.optJSONObject(i).optJSONObject("properties");
+   JSONArray co=f.optJSONObject(i).optJSONObject("geometry").optJSONArray("coordinates");
+   if(isBD(pr.optString("place"),co.optDouble(1),co.optDouble(0)))n++;}catch(Exception ignored){}}return n;}
  void disaster(){
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   head.setBackground(grad(0xFF991B1B,0xFFEA580C,24));head.setElevation(dp(8));head.setPadding(dp(14),dp(14),dp(14),dp(14));
@@ -365,17 +382,24 @@ public class MainActivity extends Activity{
   LinearLayout q=card();q.addView(sectionHead("🌍",0xFFDC2626,"সাম্প্রতিক ভূমিকম্প","শেষ ২৪ ঘণ্টা, M2.5+ • Source: USGS"));
   if(quake==null)q.addView(row("⏳",0xFF64748B,"তথ্য লোড হচ্ছে…","Internet না থাকলে পরে আবার চেষ্টা করুন",null,null));
   else{JSONArray f=quake.optJSONArray("features");int shown=0;
-   if(f!=null)for(int i=0;i<f.length()&&shown<15;i++){JSONObject pr=f.optJSONObject(i).optJSONObject("properties");JSONArray co=f.optJSONObject(i).optJSONObject("geometry").optJSONArray("coordinates");
+   java.util.List<Integer> order=new ArrayList<>();
+   if(f!=null){for(int i=0;i<f.length();i++)order.add(i);
+    order.sort((a,b)->{try{JSONObject pa=f.optJSONObject(a).optJSONObject("properties"),pb=f.optJSONObject(b).optJSONObject("properties");
+     JSONArray ca=f.optJSONObject(a).optJSONObject("geometry").optJSONArray("coordinates"),cb=f.optJSONObject(b).optJSONObject("geometry").optJSONArray("coordinates");
+     boolean ba=isBD(pa.optString("place"),ca.optDouble(1),ca.optDouble(0)),bb2=isBD(pb.optString("place"),cb.optDouble(1),cb.optDouble(0));
+     return ba==bb2?0:(ba?-1:1);}catch(Exception e){return 0;}});}
+   if(f!=null)for(int oi=0;oi<order.size()&&shown<15;oi++){int i=order.get(oi);JSONObject pr=f.optJSONObject(i).optJSONObject("properties");JSONArray co=f.optJSONObject(i).optJSONObject("geometry").optJSONArray("coordinates");
+    boolean bd=isBD(pr.optString("place"),co.optDouble(1),co.optDouble(0));
     double mag=pr.optDouble("mag"),dist=haversine(lat,lon,co.optDouble(1),co.optDouble(0));
     String when=new SimpleDateFormat("dd MMM, h:mm a",Locale.ENGLISH).format(new Date(pr.optLong("time")));
     int mc=mag>=6?0xFF991B1B:mag>=5?0xFFDC2626:mag>=4?0xFFF97316:0xFF059669;
     LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);r.setGravity(Gravity.CENTER_VERTICAL);
-    r.setBackground(glass(18));r.setPadding(dp(11),dp(10),dp(11),dp(10));
+    r.setBackground(bd?grad(0xFF006A4E,0xFF7F1D1D,18):glass(18));if(bd)r.setElevation(dp(8));r.setPadding(dp(11),dp(10),dp(11),dp(10));
     LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,dp(4),0,dp(4));r.setLayoutParams(rp);
     TextView magT=tv("M"+String.format(Locale.ENGLISH,"%.1f",mag),14,0xFFFFFFFF,true);magT.setGravity(Gravity.CENTER);
     magT.setBackground(ovalGrad(mc));magT.setElevation(dp(3));r.addView(magT,new LinearLayout.LayoutParams(dp(52),dp(52)));
     LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);tt.setPadding(dp(11),0,dp(6),0);
-    tt.addView(tv(pr.optString("place"),14,TEXT,true));tt.addView(tv(when,12,MUTED,false));
+    tt.addView(tv((bd?"🇧🇩 বাংলাদেশ • ":"")+pr.optString("place"),bd?15:14,bd?0xFFFFFFFF:TEXT,true));tt.addView(tv(when,12,bd?0xFFFFE4E6:MUTED,false));if(bd)tt.addView(chip("🇧🇩 বাংলাদেশ",0xFFF42A41,0xFFFFFFFF));
     r.addView(tt,new LinearLayout.LayoutParams(0,-2,1));
     r.addView(chip("📍 "+Math.round(dist)+" km",isLight?0xFFE0F2FE:0xFF164E63,isLight?0xFF075985:0xFFBAE6FD));
     q.addView(r);shown++;}
@@ -535,7 +559,7 @@ public class MainActivity extends Activity{
    a.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],b,null));}
   content.addView(a);}
 
- void fetchAll(){new Thread(()->{try{
+ void fetchAll(){if(fetching)return;fetching=true;new Thread(()->{try{
    String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
     +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
     +"&hourly=temperature_2m,precipitation_probability,weather_code"
@@ -546,7 +570,7 @@ public class MainActivity extends Activity{
    maybeAlert(w);
   }catch(Exception e){offline=weather!=null;}
   try{quake=new JSONObject(UpdateChecker.http("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"));maybeQuakeAlert();}catch(Exception ignored){}
-  runOnUiThread(this::render);}).start();}
+  fetching=false;runOnUiThread(this::render);}).start();}
  void notify(String title,String msg,int id){if(!p.getBoolean("notif",true))return;
   NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("weather","Weather Alert",NotificationManager.IMPORTANCE_DEFAULT));
@@ -558,12 +582,15 @@ public class MainActivity extends Activity{
   String day=new SimpleDateFormat("yyyyMMdd",Locale.ENGLISH).format(new Date())+key+place;
   if(day.equals(p.getString("alerted","")))return;p.edit().putString("alerted",day).apply();
   notify("⚠️ Weather Alert — "+place,a,41);}
- void maybeQuakeAlert(){if(quake==null||!p.getBoolean("alert_quake",true))return;JSONArray f=quake.optJSONArray("features");if(f==null||f.length()==0)return;
-  JSONObject pr=f.optJSONObject(0).optJSONObject("properties");JSONArray co=f.optJSONObject(0).optJSONObject("geometry").optJSONArray("coordinates");
-  double mag=pr.optDouble("mag"),dist=haversine(lat,lon,co.optDouble(1),co.optDouble(0));
-  if(mag<5||dist>1500)return;String id=pr.optString("code")+pr.optLong("time");
-  if(id.equals(p.getString("quakeAlerted","")))return;p.edit().putString("quakeAlerted",id).apply();
-  notify("🌍 ভূমিকম্প Alert","M"+String.format(Locale.ENGLISH,"%.1f",mag)+" • "+pr.optString("place")+" • প্রায় "+Math.round(dist)+" km দূরে",42);}
+ void maybeQuakeAlert(){if(quake==null||!p.getBoolean("alert_quake",true))return;JSONArray f=quake.optJSONArray("features");if(f==null)return;
+  for(int i=0;i<f.length();i++){try{JSONObject pr=f.optJSONObject(i).optJSONObject("properties");JSONArray co=f.optJSONObject(i).optJSONObject("geometry").optJSONArray("coordinates");
+   double mag=pr.optDouble("mag"),dist=haversine(lat,lon,co.optDouble(1),co.optDouble(0));
+   boolean bd=isBD(pr.optString("place"),co.optDouble(1),co.optDouble(0));
+   if(bd?(mag<3.5):(mag<5||dist>1500))continue;
+   String id=pr.optString("code")+pr.optLong("time");
+   if(id.equals(p.getString("quakeAlerted","")))return;p.edit().putString("quakeAlerted",id).apply();
+   notify(bd?"🇧🇩 বাংলাদেশে ভূমিকম্প Alert":"🌍 ভূমিকম্প Alert","M"+String.format(Locale.ENGLISH,"%.1f",mag)+" • "+pr.optString("place")+" • প্রায় "+Math.round(dist)+" km দূরে",42);
+   return;}catch(Exception ignored){}}}
  public void onRequestPermissionsResult(int req,String[] perms,int[] res){super.onRequestPermissionsResult(req,perms,res);
   if(req==5&&res.length>0&&res[0]==PackageManager.PERMISSION_GRANTED)gps();}
  void showUpdate(){String ver=p.getString("upd_ver",""),notes=p.getString("upd_notes",""),url=p.getString("upd_url","");
