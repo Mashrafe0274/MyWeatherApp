@@ -173,9 +173,9 @@ public class QuakeAlerts{
    if(Double.isNaN(mag)||Double.isNaN(qla)||Double.isNaN(qlo))continue;
    boolean bd=isBangladesh(pr.optString("place"),qla,qlo);
    double dist=haversine(lat,lon,qla,qlo);
-   // Bangladesh quakes alert at M3.5+, others at M5+ — but only within
-   // 1500 km of the selected place either way.
-   if(dist>1500||mag<(bd?3.5:5))continue;
+   // Bangladesh quakes alert at M3.5+ wherever the selected place
+   // is; other quakes at M5+ within 1500 km of the selected place.
+   if(mag<(bd?3.5:5)||(!bd&&dist>1500))continue;
    String id=pr.optString("code")+":"+pr.optLong("time");
    if(id.equals(":0"))id=feat.optString("id");
    if(id.isEmpty()||ids.contains(id))continue;

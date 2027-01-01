@@ -18,6 +18,8 @@ public class UpdateReceiver extends BroadcastReceiver{
      &&c.getSharedPreferences("w",0).getBoolean("alert_quake",true))
     QuakeAlerts.fetchAndCheck(c);
    WeatherAlerts.fetchAndCheck(c);
+   BdDisasters.fetchAndCheck(c);
+   DisasterService.sync(c); // may be refused from background; app open retries
   }finally{pending.finish();}}).start();
  }
 }

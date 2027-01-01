@@ -150,6 +150,8 @@ public class UpdateChecker{
   SharedPreferences p=ctx.getSharedPreferences("w",0);
   if(!p.getBoolean("notif",true))return p.getBoolean("autoupd",true);
   return p.getBoolean("autoupd",true)||p.getBoolean("alert_quake",true)
+   ||p.getBoolean("alert_bdcyclone",true)||p.getBoolean("alert_bdflood",true)
+   ||p.getBoolean("alert_bdweather",true)||p.getBoolean("alert_bdother",true)
    ||p.getBoolean("alert_rain",true)||p.getBoolean("alert_storm",true)
    ||p.getBoolean("alert_lightning",true)||p.getBoolean("alert_heat",true)
    ||p.getBoolean("alert_cold",true)||p.getBoolean("alert_fog",true);}

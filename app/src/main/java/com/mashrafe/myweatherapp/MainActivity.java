@@ -143,6 +143,7 @@ public class MainActivity extends Activity{
   place=p.getString("place","Dhaka");lat=safeD(p.getString("lat","23.8103"),23.8103);lon=safeD(p.getString("lon","90.4125"),90.4125);
   if(!validCoords(lat,lon)){lat=23.8103;lon=90.4125;place="Dhaka";}
   if(getIntent()!=null&&getIntent().getBooleanExtra("open_disaster",false))page=2;
+  if(getIntent()!=null&&getIntent().getBooleanExtra("open_alerts",false))page=5;
   fahrenheit=p.getBoolean("fahrenheit",false);
   // Notification permission is NOT requested unexplained at startup;
   // Settings / Alert Settings explain it and offer the button.
@@ -170,6 +171,7 @@ public class MainActivity extends Activity{
    }catch(Exception ignored){yearQuake=null;}
   }
   UpdateChecker.schedule(this);BackupManager.schedule(this);
+  DisasterService.sync(this);
   BackupManager.catchUpIfMissed(this);splash();
   p.edit().remove("cache").remove("cacheAt").apply(); // old unbound cache dropped
   weather=loadCache(lat,lon);
@@ -179,7 +181,7 @@ public class MainActivity extends Activity{
   try{String qc=p.getString("quake_cache","");
    if(!qc.isEmpty()){quake=new JSONObject(qc);
     quakeFetchedAt=p.getLong("quake_cache_at",0);}}catch(Exception ignored){}
-  fetchAll();
+  fetchAll();fetchBdDisasters(false);
   // Update popup immediately (queued only until the splash ends) +
   // notification from the checker; no manual refresh needed.
   if(getIntent()!=null&&getIntent().getBooleanExtra("open_update",false))showUpdate(true);
@@ -187,6 +189,7 @@ public class MainActivity extends Activity{
  }
  protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);
   if(i.getBooleanExtra("open_disaster",false)&&!splashShowing)goPage(2);
+  if(i.getBooleanExtra("open_alerts",false)&&!splashShowing)goPage(5);
   if(i.getBooleanExtra("open_update",false))showUpdate(true);}
  /** Automatic update info: check on open/resume and every 15 minutes
   *  while open (throttled), popup + notification as soon as found. */
@@ -486,6 +489,18 @@ public class MainActivity extends Activity{
    bt.addView(tv("শেষ ২৪ ঘণ্টায় "+bdq+"টি — দেখতে চাপুন",13,0xFFFFE4E6,false));
    bb.addView(bt,new LinearLayout.LayoutParams(0,-2,1));bb.addView(chevron());
    bb.setClickable(true);bb.setOnClickListener(v->goPage(2));content.addView(bb);}
+  int bdd=BdDisasters.bdCount(gdacsText,p.getString("bd_weather_cache",""));
+  if(bdd>0&&System.currentTimeMillis()-Math.max(gdacsAt,
+      p.getLong("bd_weather_at",0))<12*60*60*1000){
+   LinearLayout bb=new LinearLayout(this);bb.setOrientation(LinearLayout.HORIZONTAL);bb.setGravity(Gravity.CENTER_VERTICAL);
+   bb.setBackground(grad(0xFF006A4E,0xFFB91C1C,24));bb.setElevation(dp(10));bb.setPadding(dp(14),dp(12),dp(14),dp(12));
+   LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,-2);blp.setMargins(dp(14),dp(7),dp(14),dp(7));bb.setLayoutParams(blp);
+   bb.addView(iconCircle("🇧🇩",0xFF7F1D1D,50));
+   LinearLayout bt=new LinearLayout(this);bt.setOrientation(LinearLayout.VERTICAL);bt.setPadding(dp(11),0,0,0);
+   bt.addView(tv("বাংলাদেশে দুর্যোগ সতর্কতা",17,0xFFFFFFFF,true));
+   bt.addView(tv(bnNum(bdd)+"টি সতর্কতা — দেখতে চাপুন",13,0xFFFFE4E6,false));
+   bb.addView(bt,new LinearLayout.LayoutParams(0,-2,1));bb.addView(chevron());
+   bb.setClickable(true);bb.setOnClickListener(v->goPage(2));content.addView(bb);}
   if(c!=null){String alert=alertText(c);if(alert!=null){
    LinearLayout a=new LinearLayout(this);a.setOrientation(LinearLayout.HORIZONTAL);a.setGravity(Gravity.CENTER_VERTICAL);
    a.setBackground(grad(0xFFDC2626,0xFFF97316,24));a.setElevation(dp(8));a.setPadding(dp(14),dp(12),dp(14),dp(12));
@@ -601,7 +616,27 @@ public class MainActivity extends Activity{
     UpdateChecker.schedule(this);}));}
   TextView note=tv("Alert app বন্ধ থাকলেও background-এ প্রায় ১৫ মিনিট পরপর যাচাই হয়, তবে ফোনের battery-saving ব্যবস্থায় Android দেরি করাতে পারে। ভূমিকম্প আগে থেকে বলা যায় না; হওয়ার পর USGS তথ্য এলে alert যাবে।",12,MUTED,false);
   note.setPadding(0,dp(8),0,0);l.addView(note);
-  content.addView(l);}
+  content.addView(l);
+  LinearLayout bd=card();bd.setBackground(grad(0xFF006A4E,0xFF7F1D1D,24));
+  bd.addView(bdHead("🇧🇩","বাংলাদেশের দুর্যোগ Alert",
+   "সারা বাংলাদেশের জন্য — বাছাই করা জায়গা যেখানেই হোক"));
+  Object[][] ba={{"bdcyclone","🌪️",0xFF7C3AED,"ঘূর্ণিঝড় (বাংলাদেশ/কাছাকাছি)",
+    "GDACS-এ বাংলাদেশ বা কাছাকাছি ঘূর্ণিঝড় এলেই, level বাড়লে আবার"},
+   {"bdflood","🌊",0xFF0284C7,"বন্যা (বাংলাদেশ/কাছাকাছি)",
+    "GDACS-এ বাংলাদেশ বা কাছাকাছি বন্যা এলেই, level বাড়লে আবার"},
+   {"bdweather","🌧️",0xFF059669,"তাপ/শৈত্য/ভারী বৃষ্টি/বজ্রপাত/ঝড় (সারা বাংলাদেশ)",
+    "৮ বিভাগীয় শহরের ৩ দিনের পূর্বাভাস — আগাম সতর্কতা, একই দিনে duplicate নয়"},
+   {"bdother","🏜️",0xFFD97706,"খরা/দাবানল/আগ্নেয়গিরি (বাংলাদেশ)",
+    "GDACS Orange/Red level হলে"},
+   {"fast","⚡",0xFFDC2626,"দ্রুত Alert (সবচেয়ে দ্রুত notification)",
+    "চালু থাকলে প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই — উপরে স্থায়ী notification থাকবে, battery একটু বেশি যাবে"}};
+  for(Object[]x:ba){String key=(String)x[0];
+   bd.addView(switchRow((String)x[1],(Integer)x[2],(String)x[3],(String)x[4],
+    p.getBoolean("alert_"+key,true),(v,chk)->{p.edit().putBoolean("alert_"+key,chk).apply();
+    UpdateChecker.schedule(this);DisasterService.sync(this);}));}
+  TextView bn=tv("সৎ কথা: notification source-এর তথ্য আসার পরেই যেতে পারে। ভূমিকম্প USGS-এ আসতে কয়েক মিনিট লাগতে পারে, ঘূর্ণিঝড়/বন্যা GDACS-এর update অনুযায়ী, পূর্বাভাস Open-Meteo অনুযায়ী — ঘটনার ১–২ সেকেন্ডে notification কোনো source-ই দিতে পারে না। দ্রুত Alert চালু থাকলে app-এর দিক থেকে দেরি সবচেয়ে কম (১–৫ মিনিটের মধ্যে যাচাই)।",12,0xFFFFE4E6,false);
+  bn.setPadding(0,dp(8),0,0);bd.addView(bn);
+  content.addView(bd);}
 
  void forecast(){LinearLayout l=card();
   String tzName=weather==null?"":weather.optString("timezone","");
@@ -946,6 +981,7 @@ public class MainActivity extends Activity{
    :"১ জানুয়ারি থেকে এখন পর্যন্ত • তারিখ অনুযায়ী সাজানো, সিরিয়াল নম্বরসহ • নতুনটা আগে • Source: USGS",
    12,0xFFFFE4E6,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));content.addView(head);
+  bdDisasterSection();
   LinearLayout q=card();
   addBtn(q,"← ফিরে যান",false,v->onBackPressed());
   // Date search: pick a date, or jump to today/yesterday; clear = all year.
@@ -1087,20 +1123,89 @@ public class MainActivity extends Activity{
   al.addView(row("🔔",0xFFF59E0B,"Alert Settings",
    "কোন দুর্যোগ/আবহাওয়া Alert আসবে ঠিক করুন",chevron(),v->goPage(5)));
   content.addView(al);}
- /** Live world disaster events from GDACS (cyclone/flood/volcano/
-  *  drought/wildfire) — real free source, labelled with its source.
-  *  Cached; on failure it says so instead of pretending (#50). */
+ /** Bangladesh disaster section — always at the TOP of the Disaster
+  *  page, green-red like the Bangladesh earthquake cards, so every
+  *  Bangladesh disaster (quake/cyclone/flood/heat/cold/heavy rain/
+  *  lightning/storm) stands apart from other countries. Real data
+  *  only: USGS + GDACS + Open-Meteo 8-city forecast; if a source has
+  *  no Bangladesh event it says so instead of inventing one. */
+ void bdDisasterSection(){
+  LinearLayout g=card();g.setBackground(grad(0xFF006A4E,0xFF7F1D1D,24));
+  g.setElevation(dp(10));
+  g.addView(bdHead("🇧🇩","বাংলাদেশের দুর্যোগ — সবার আগে",
+   "ভূমিকম্প (USGS) • ঘূর্ণিঝড়/বন্যা (GDACS) • তাপ/শৈত্য/ভারী বৃষ্টি/বজ্রপাত পূর্বাভাস (Open-Meteo)"));
+  int shown=0;
+  // GDACS Bangladesh / near-Bangladesh events
+  if(gdacsText!=null)for(String line:gdacsText.split("\n")){
+   String[]parts=line.split("\t",5);
+   if(parts.length<4||"0".equals(parts[3]))continue;
+   g.addView(bdRow(parts[0],("1".equals(parts[3])?"কাছাকাছি: ":"")+parts[1],parts[2]));
+   shown++;}
+  // Bangladesh weather advance warnings (8 divisional cities)
+  String bw=p.getString("bd_weather_cache","");
+  if(!bw.isEmpty())for(String line:bw.split("\n")){
+   String[]parts=line.split("\t",3);
+   if(parts.length<3)continue;
+   g.addView(bdRow(parts[0],parts[1],parts[2]));shown++;}
+  // Bangladesh earthquakes, last 24 h (also stay highlighted in the
+  // chronological list below)
+  if(quake!=null){JSONArray f=quake.optJSONArray("features");
+   if(f!=null)for(int i=0;i<f.length();i++){
+    JSONObject feat=f.optJSONObject(i);
+    if(feat!=null&&quakeIsBD(feat)&&addQuakeCard(g,feat,false,0))shown++;}}
+  if(shown==0){
+   if(gdacsLoading||(gdacsText==null&&gdacsAt==0))
+    g.addView(bdRow("⏳","বাংলাদেশের তথ্য লোড হচ্ছে…",
+     "GDACS ও Open-Meteo থেকে আনা হচ্ছে"));
+   else g.addView(bdRow("✅","এখন বাংলাদেশে বড় দুর্যোগের তথ্য নেই",
+     "USGS/GDACS/Open-Meteo-র সর্বশেষ তথ্য অনুযায়ী — নতুন কিছু এলেই এখানে সবার উপরে আসবে ও notification যাবে"));}
+  long at=Math.max(gdacsAt,p.getLong("bd_weather_at",0));
+  if(at>0){TextView note=tv("তথ্য: "+fmtDateTime(at)
+    +" • সরকারি BMD সংকেত এই app-এ নেই (public API নেই) — সতর্কতায় সরকারি নির্দেশ মানুন",
+    12,0xFFFFE4E6,false);
+   note.setPadding(0,dp(8),0,0);g.addView(note);}
+  content.addView(g);}
+ LinearLayout bdHead(String emoji,String title,String sub){
+  LinearLayout h=new LinearLayout(this);h.setOrientation(LinearLayout.HORIZONTAL);
+  h.setGravity(Gravity.CENTER_VERTICAL);
+  h.addView(iconCircle(emoji,0xFFB91C1C,46));
+  LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);
+  tt.setPadding(dp(11),0,0,0);
+  tt.addView(tv(title,17,0xFFFFFFFF,true));
+  tt.addView(tv(sub,12,0xFFFFE4E6,false));
+  h.addView(tt,new LinearLayout.LayoutParams(0,-2,1));return h;}
+ LinearLayout bdRow(String emoji,String title,String sub){
+  LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);
+  r.setGravity(Gravity.CENTER_VERTICAL);
+  r.setBackground(grad(0xFF065F46,0xFF991B1B,18));r.setElevation(dp(6));
+  r.setPadding(dp(11),dp(10),dp(11),dp(10));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.setMargins(0,dp(4),0,dp(4));r.setLayoutParams(lp);
+  r.addView(iconCircle(emoji,0xFF7F1D1D,42));
+  LinearLayout tt=new LinearLayout(this);tt.setOrientation(LinearLayout.VERTICAL);
+  tt.setPadding(dp(11),0,dp(6),0);
+  tt.addView(tv(title,15,0xFFFFFFFF,true));
+  if(sub!=null&&!sub.isEmpty())tt.addView(tv(sub,12,0xFFFFE4E6,false));
+  r.addView(tt,new LinearLayout.LayoutParams(0,-2,1));return r;}
+ /** Live world disaster events from GDACS — Bangladesh/near events
+  *  live in the green-red section at the top, this card is the rest
+  *  of the world. Cached; on failure it says so (#50). */
  void gdacsCard(){
   LinearLayout g=card();
-  g.addView(sectionHead("🌐",0xFF0369A1,"বিশ্বের চলমান দুর্যোগ (Live)",
-   "ঘূর্ণিঝড়, বন্যা, আগ্নেয়গিরি, খরা, দাবানল • Source: GDACS"));
-  if(gdacsText==null&&!gdacsLoading&&System.currentTimeMillis()-gdacsAt>30*60*1000)
-   fetchGdacs();
+  g.addView(sectionHead("🌐",0xFF0369A1,"বিশ্বের অন্যান্য দুর্যোগ (Live)",
+   "ঘূর্ণিঝড়, বন্যা, আগ্নেয়গিরি, খরা, দাবানল • Source: GDACS • বাংলাদেশেরটা সবার উপরে"));
+  if(!gdacsLoading&&System.currentTimeMillis()-gdacsAt>30*60*1000)
+   fetchBdDisasters(false);
+  int shown=0;
   if(gdacsText!=null&&!gdacsText.isEmpty()){
    for(String line:gdacsText.split("\n")){
-    String[] parts=line.split("\t",3);
+    if(shown>=8)break;
+    String[] parts=line.split("\t",5);
     if(parts.length<3)continue;
-    g.addView(row(parts[0],0xFF0369A1,parts[1],parts[2],null,null));}
+    if(parts.length>=4&&!"0".equals(parts[3]))continue; // BD section above
+    g.addView(row(parts[0],0xFF0369A1,parts[1],parts[2],null,null));shown++;}
+   if(shown==0)g.addView(row("✅",0xFF059669,
+    "অন্য দেশের বড় দুর্যোগ তালিকায় নেই","GDACS-এর সর্বশেষ তালিকা অনুযায়ী",null,null));
    TextView note=tv("তথ্য: "+fmtDateTime(gdacsAt)+" • GDACS-এর তালিকা অনুযায়ী",12,MUTED,false);
    note.setPadding(0,dp(8),0,0);g.addView(note);}
   else if(gdacsLoading)
@@ -1108,36 +1213,24 @@ public class MainActivity extends Activity{
   else{
    g.addView(row("⚠️",0xFFDC2626,"Live দুর্যোগের তথ্য আনা যায়নি",
     "Internet দেখে আবার চেষ্টা করুন। নিচের নিরাপত্তা Guide সবসময় আছে।",null,null));
-   addBtn(g,"↻ আবার চেষ্টা করুন",true,v->{fetchGdacs();render();});}
+   addBtn(g,"↻ আবার চেষ্টা করুন",true,v->{fetchBdDisasters(true);render();});}
   content.addView(g);}
- void fetchGdacs(){
-  if(gdacsLoading)return;gdacsLoading=true;
-  new Thread(()->{String result=null;
-   try{String xml=UpdateChecker.http("https://www.gdacs.org/xml/rss.xml",8000,12000);
-    String[][] types={{"TC","🌪️","ঘূর্ণিঝড়"},{"FL","🌊","বন্যা"},
-     {"VO","🌋","আগ্নেয়গিরি"},{"DR","🏜️","খরা"},{"WF","🔥","দাবানল"}};
-    StringBuilder out=new StringBuilder();int count=0;
-    for(String item:xml.split("<item>")){
-     if(count>=8)break;
-     String type=xmlTag(item,"gdacs:eventtype");
-     String[] meta=null;
-     for(String[]t:types)if(t[0].equals(type))meta=t;
-     if(meta==null)continue;
-     String title=xmlTag(item,"title").replaceAll("\\s+"," ").trim();
-     String date=xmlTag(item,"pubDate").trim();
-     if(title.isEmpty())continue;
-     if(title.length()>110)title=title.substring(0,110)+"…";
-     out.append(meta[1]).append("\t").append(meta[2]).append(" — ")
-      .append(title).append("\t").append(date).append("\n");
-     count++;}
-    if(count>0)result=out.toString();
-   }catch(Exception ignored){}
-   final String fr=result;
+ /** Refresh GDACS + Bangladesh weather scan (throttled unless forced),
+  *  notify about new Bangladesh disasters, re-render Disaster/Home. */
+ void fetchBdDisasters(boolean force){
+  long now=System.currentTimeMillis();
+  boolean gdacsStale=force||now-gdacsAt>30*60*1000;
+  boolean bwStale=force||now-p.getLong("bd_weather_at",0)>60*60*1000;
+  if(gdacsLoading||(!gdacsStale&&!bwStale))return;
+  gdacsLoading=true;
+  new Thread(()->{
+   String fr=gdacsStale?BdDisasters.fetchGdacs(this):null;
+   if(bwStale)BdDisasters.scanBdWeather(this);
    runOnUiThread(()->{gdacsLoading=false;
-    if(fr!=null){gdacsText=fr;gdacsAt=System.currentTimeMillis();gdacsError=false;
-     p.edit().putString("gdacs_cache",fr).putLong("gdacs_at",gdacsAt).apply();}
-    else{gdacsError=true;gdacsAt=System.currentTimeMillis();}
-    if(page==2)render();});
+    if(fr!=null){gdacsText=fr;gdacsAt=p.getLong("gdacs_at",now);gdacsError=false;}
+    else if(gdacsStale){gdacsError=gdacsText==null;
+     if(gdacsText==null)gdacsAt=now;} // failure throttle, cache stays
+    if(page==2||page==0)render();});
   }).start();}
  static String xmlTag(String xml,String tag){
   int a=xml.indexOf("<"+tag+">");if(a<0)return "";
@@ -1535,7 +1628,7 @@ public class MainActivity extends Activity{
   n.addView(switchRow("🔔",0xFFF59E0B,"Notification",
    "Weather ও ভূমিকম্প Alert notification আসবে",
    p.getBoolean("notif",true),(v,chk)->{p.edit().putBoolean("notif",chk).apply();
-    UpdateChecker.schedule(this);}));
+    UpdateChecker.schedule(this);DisasterService.sync(this);}));
   n.addView(switchRow("🔄",0xFF0EA5E9,"Auto Update Check",
    "নতুন version এলে নিজে থেকেই popup ও notification — manual refresh লাগবে না",
    p.getBoolean("autoupd",true),(v,chk)->{p.edit().putBoolean("autoupd",chk).apply();
@@ -1563,7 +1656,7 @@ public class MainActivity extends Activity{
    "Developer ও আমার অন্য ৯টি App",chevron(),v->goPage(6)));
   a.addView(row("🛡️",0xFF059669,"Privacy","আপনার তথ্য কোথায় থাকে",
    chevron(),v->dialog("🛡️",0xFF059669,"Privacy",
-    "আপনার favourite, recent ও settings এই ফোনে থাকে, আর backup চালু থাকলে আপনার বেছে দেওয়া File Manager/Google Drive folder-এও save হয়। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS ও দুর্যোগের জন্য GDACS-এ request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
+    "আপনার favourite, recent ও settings এই ফোনে থাকে, আর backup চালু থাকলে আপনার বেছে দেওয়া File Manager/Google Drive folder-এও save হয়। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS, দুর্যোগের জন্য GDACS ও বাংলাদেশের ৮ বিভাগীয় শহরের পূর্বাভাসের জন্য Open-Meteo-তে request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
   a.addView(row("🐞",0xFFEF4444,"Bug Report","সমস্যা হলে email করে জানান",
    chevron(),v->{String body="সমস্যাটা এখানে লিখুন:\n\n\n"
      +"---\nApp: My Weather App v"+UpdateChecker.cur(this)
@@ -1778,7 +1871,8 @@ public class MainActivity extends Activity{
    {"🌡️",0xFFF97316,"Details","বাতাস, আর্দ্রতা, চাপ, মেঘ, UV, সূর্যোদয়-সূর্যাস্ত, চাঁদ",0},
    {"📅",0xFF8B5CF6,"Forecast","২৪ ঘণ্টার graph (বৃষ্টির barসহ) ও hourly card, ৭ দিনের forecast",1},
    {"🔔",0xFFF59E0B,"Alert","বৃষ্টি, ঝড়, বজ্রপাত, তাপ, ঠান্ডা, কুয়াশা, ভূমিকম্প — background-এও যাচাই",5},
-   {"⚠️",0xFFEF4444,"Disaster","নতুন ১০টা ভূমিকম্প তারিখ অনুযায়ী সিরিয়াল নম্বরসহ, বাংলাদেশেরটা আলাদা সবুজ-লাল card-এ, দূরত্ব ও গভীরতা",2},
+   {"⚠️",0xFFEF4444,"Disaster","সবার উপরে 🇧🇩 বাংলাদেশের দুর্যোগ সবুজ-লাল section-এ; নতুন ১০টা ভূমিকম্প তারিখ অনুযায়ী সিরিয়াল নম্বরসহ, দূরত্ব ও গভীরতা",2},
+   {"🇧🇩",0xFF006A4E,"বাংলাদেশ Alert","ঘূর্ণিঝড়/বন্যা (GDACS), তাপ/শৈত্য/ভারী বৃষ্টি/বজ্রপাত আগাম সতর্কতা (Open-Meteo), দ্রুত Alert mode",5},
    {"🌍",0xFFDC2626,"See All ভূমিকম্প","এই বছরের সব M2.5+ ভূমিকম্প তারিখ অনুযায়ী সিরিয়াল নম্বরসহ, তারিখ বেছে খোঁজা যায়, ১০০টা করে page ধরে",7},
    {"🌐",0xFF0369A1,"Live দুর্যোগ","GDACS থেকে ঘূর্ণিঝড়, বন্যা, আগ্নেয়গিরি, খরা, দাবানল",2},
    {"🛡️",0xFF059669,"নিরাপত্তা Guide","দুর্যোগে কী করবেন + জরুরি 999",2},
@@ -1892,7 +1986,7 @@ public class MainActivity extends Activity{
   if(refreshBtn!=null){refreshBtn.setText("⏳");refreshBtn.setAlpha(0.65f);}
   if(placeView!=null)placeView.setText("↻ Update হচ্ছে…");
   toast("↻ নতুন তথ্য আনা হচ্ছে… বাতিল করতে আবার চাপুন");
-  render();fetchAll(true,true);}
+  render();fetchAll(true,true);fetchBdDisasters(true);}
  void fetchAll(){fetchAll(false,false);}
  /** Race-safe fetch: captures place/coords + generation. A newer fetch
   *  (e.g. place changed mid-flight) supersedes; stale responses never
