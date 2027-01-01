@@ -1694,7 +1694,7 @@ public class MainActivity extends Activity{
    addBtn(b,"📁 File Manager-এ backup",true,v->chooseBackupFolder("File Manager"));
    addBtn(b,"☁️ Google Drive-এ backup",false,v->chooseBackupFolder("Google Drive"));
    b.addView(row("⚠️",0xFFDC2626,"Permission সতর্কতা",
-    "Folder বাছার সময় permission না দিলে auto backup হবে না। Google Drive বাছলে Drive থেকে folder select করুন।",null,null));
+    "Folder বাছার সময় permission না দিলে auto backup হবে না। Google Drive চাপলে সরাসরি Google Drive, File Manager চাপলে সরাসরি ফোনের storage খুলবে।",null,null));
   }else{
    b.addView(row("✅",0xFF059669,"Backup চালু আছে",
     in.kind+(in.folderName.isEmpty()?"":" • "+in.folderName)
@@ -1736,16 +1736,30 @@ public class MainActivity extends Activity{
    kind+" folder বাছুন",
    "একবারই permission লাগবে। Folder বেছে \"Use this folder / Allow\" চাপুন — তারপর প্রতিদিন রাত ৯টায় (Asia/Dhaka) নিজে থেকে backup হবে, app বন্ধ থাকলেও, কোনো notification ছাড়াই।"
    +(kind.equals("Google Drive")
-     ?" পরের screen-এ Google Drive বেছে folder select করুন।":"")
+     ?" পরের screen সরাসরি Google Drive-এ খুলবে — সেখানে folder বেছে select করুন। কোনো ফোনে Drive সরাসরি না খুললে উপরের ☰ menu থেকে \"Drive\" বাছুন।"
+     :" পরের screen সরাসরি ফোনের File Manager (Internal storage)-এ খুলবে — সেখানে folder বেছে select করুন।")
    +" Permission না দিলে auto backup হবে না।",null,null));
   final AlertDialog[] holder=new AlertDialog[1];
   Button go=btn("📂 Folder বাছুন",true);
   go.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   // Remember the requested kind across process death while the
+   // system picker is open, so the result can be validated.
+   p.edit().putString("backup_pending_kind",kind).apply();
    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
     |Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
     |Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+   // Open the picker AT the place the user asked for, instead of
+   // wherever it last was: Google Drive -> Drive root, File
+   // Manager -> internal storage root. Without EXTRA_INITIAL_URI
+   // both buttons opened the same (last-used / File Manager) place.
+   if(Build.VERSION.SDK_INT>=26){
+    Uri initial=kind.equals("Google Drive")?driveInitialUri()
+     :android.provider.DocumentsContract.buildDocumentUri(
+       "com.android.externalstorage.documents","primary:");
+    if(initial!=null)i.putExtra(
+     android.provider.DocumentsContract.EXTRA_INITIAL_URI,initial);}
    try{startActivityForResult(i,78);}
    catch(Exception e){toast("Folder বাছাই করা যায়নি");}});
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
@@ -1754,6 +1768,61 @@ public class MainActivity extends Activity{
   no.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
   body.addView(no,new LinearLayout.LayoutParams(-1,-2));
   holder[0]=styledDialog("💾",0xFF0F766E,"Backup folder",body);}
+ /** Initial location for the folder picker when Google Drive was
+  *  chosen: a document URI inside Drive's DocumentsProvider
+  *  (com.google.android.apps.docs.storage), so the system picker
+  *  opens directly in Google Drive instead of File Manager.
+  *  Android does not let a normal app query another provider's
+  *  roots (that needs the signature MANAGE_DOCUMENTS permission),
+  *  so: first try the roots query anyway (some devices allow it
+  *  and it gives the exact account root), then fall back to
+  *  Drive's well-known "root" document id. If a phone's picker
+  *  ignores the initial URI, it opens at its default place and
+  *  the result validation below stops a wrong-place folder from
+  *  being saved as a Drive backup. */
+ Uri driveInitialUri(){
+  String[] auths={"com.google.android.apps.docs.storage",
+   "com.google.android.apps.docs.storage.legacy"};
+  for(String auth:auths){
+   android.database.Cursor cur=null;
+   try{cur=getContentResolver().query(
+     android.provider.DocumentsContract.buildRootsUri(auth),
+     new String[]{android.provider.DocumentsContract.Root.COLUMN_DOCUMENT_ID},
+     null,null,null);
+    if(cur!=null&&cur.moveToFirst()){
+     String docId=cur.getString(0);
+     if(docId!=null&&!docId.isEmpty())
+      return android.provider.DocumentsContract.buildDocumentUri(auth,docId);}}
+   catch(Exception ignored){/* roots query blocked: use fallback */}
+   finally{if(cur!=null)cur.close();}}
+  return android.provider.DocumentsContract.buildDocumentUri(
+   "com.google.android.apps.docs.storage","root");}
+ /** The picked folder is not in the place the user chose (e.g.
+  *  Google Drive was pressed but a phone folder was picked):
+  *  save nothing, say so plainly, offer to pick again. */
+ void wrongBackupKindDialog(String wanted,String picked){
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+  body.addView(row("⚠️",0xFFDC2626,"ভুল জায়গার folder বাছা হয়েছে",
+   "আপনি \""+wanted+"\" বেছেছিলেন, কিন্তু folder-টা "+picked
+   +" থেকে বাছা হয়েছে। তাই backup set করা হয়নি — নাহলে "
+   +(wanted.equals("Google Drive")
+     ?"Drive ভেবে backup ফোনেই থেকে যেত।"
+     :"File Manager ভেবে backup Google Drive-এ যেত।")
+   +"\n\nআবার চেষ্টা করে "
+   +(wanted.equals("Google Drive")
+     ?"Google Drive-এর ভিতরের folder বাছুন। Drive না খুললে picker-এর উপরের ☰ menu থেকে \"Drive\" বাছুন।"
+     :"ফোনের File Manager (Internal storage)-এর ভিতরের folder বাছুন।"),
+   null,null));
+  final AlertDialog[] holder=new AlertDialog[1];
+  Button retry=btn("🔄 আবার folder বাছুন",true);
+  retry.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   chooseBackupFolder(wanted);});
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.setMargins(0,dp(8),0,dp(4));body.addView(retry,lp);
+  Button no=btn("বাতিল",false);
+  no.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
+  body.addView(no,new LinearLayout.LayoutParams(-1,-2));
+  holder[0]=styledDialog("⚠️",0xFFDC2626,"Backup folder",body);}
  void changeFolderDialog(){
   LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
   body.addView(row("📂",0xFF0F766E,"নতুন backup folder",
@@ -1839,11 +1908,14 @@ public class MainActivity extends Activity{
   if(res!=RESULT_OK||data==null||data.getData()==null)return;
   Uri uri=data.getData();
   if(req==78){ // backup folder picked: keep permission once, forever
+   String kind=BackupManager.kindOf(uri);
+   String wanted=p.getString("backup_pending_kind",pendingBackupKind);
+   if(!wanted.equals(kind)){ // wrong place: save nothing at all
+    wrongBackupKindDialog(wanted,kind);return;}
    int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION
     |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
    try{getContentResolver().takePersistableUriPermission(uri,flags);}
    catch(Exception e){toast("⚠️ Permission রাখা যায়নি — আবার folder বাছুন");return;}
-   String kind=BackupManager.kindOf(uri);
    p.edit().putString("backup_tree_uri",uri.toString())
     .putString("backup_kind",kind).apply();
    BackupManager.schedule(this);
