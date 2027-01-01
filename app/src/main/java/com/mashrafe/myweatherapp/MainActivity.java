@@ -2027,7 +2027,7 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-2,-2);ap.setMargins(dp(6),0,0,0);chipRow2.addView(ac,ap);
   chips.addView(chipRow2);
   l.addView(chips);content.addView(l);
-  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৯টি app — button চাপলেই latest download খুলবে"));
+  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৮টি app — button চাপলেই latest download খুলবে"));
   a.addView(promoCard("1","My Strength Builder","You are stronger than the urge.","Open Now",
    R.drawable.promo_strength_builder,"https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"));
   a.addView(promoCard("2","My Step Counter","Walk daily, stay healthy.","Open Now",
@@ -2042,9 +2042,7 @@ public class MainActivity extends Activity{
    R.drawable.promo_gk_master,"https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"));
   a.addView(promoCard("8","My Calculator Pro","Fast, exact, professional.","Open Now",
    R.drawable.promo_calculator_pro,"https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"));
-  a.addView(promoCard("9","My Theme","Dark wallpapers, themes and fonts.","Open Now",
-   R.drawable.promo_theme,"https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk"));
-  a.addView(promoCard("10","My Ramadan","Sehri, Iftar, Quran and duas.","Open Now",
+  a.addView(promoCard("9","My Ramadan","Sehri, Iftar, Quran and duas.","Open Now",
    R.drawable.promo_ramadan,"https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk"));
   content.addView(a);}
 
