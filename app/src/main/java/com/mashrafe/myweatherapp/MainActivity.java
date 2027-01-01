@@ -33,7 +33,7 @@ public class MainActivity extends Activity{
  // Race guards: only the newest fetch/search generation may apply results.
  volatile int fetchGen=0,searchGen=0; double fetchLat=999,fetchLon=999;
  boolean gpsActive=false; LocationListener gpsListener=null; Handler gpsH=new Handler(Looper.getMainLooper()); Runnable gpsTimeout=null;
- boolean pendingUpdatePopup=false; String updateShownVer=""; long lastUpdateCheck=0;
+ boolean pendingUpdatePopup=false; String pendingBackupKind="File Manager"; String updateShownVer=""; long lastUpdateCheck=0;
  AlertDialog updateDialog=null;
  TextView refreshBtn,placeView; String place="Dhaka"; double lat=23.8103,lon=90.4125; long fetchedAt=0; boolean offline=false;
  Handler autoH=new Handler(Looper.getMainLooper());
@@ -169,7 +169,8 @@ public class MainActivity extends Activity{
     yearRangeStart=b.getString("yearRangeStart","");yearRangeEnd=b.getString("yearRangeEnd","");
    }catch(Exception ignored){yearQuake=null;}
   }
-  UpdateChecker.schedule(this);splash();
+  UpdateChecker.schedule(this);BackupManager.schedule(this);
+  BackupManager.catchUpIfMissed(this);splash();
   p.edit().remove("cache").remove("cacheAt").apply(); // old unbound cache dropped
   weather=loadCache(lat,lon);
   if(weather!=null){fetchedAt=p.getLong(cacheKey(lat,lon)+"_at",0);offline=true;}
@@ -506,6 +507,7 @@ public class MainActivity extends Activity{
    {"⚙️",0xFF64748B,"Settings","Theme ও একক",4,"সেটিংস থিম"},
    {"🌡️",0xFFF97316,"Details","বাতাস, আর্দ্রতা, UV",0,"বাতাস আর্দ্রতা তাপমাত্রা"},
    {"🔔",0xFFF59E0B,"Alert","বৃষ্টি, ঝড়, বজ্রপাত",5,"সতর্কতা বৃষ্টি ঝড় বজ্রপাত"},
+   {"💾",0xFF0F766E,"Backup","রাত ৯টায় auto backup",4,"ব্যাকআপ backup folder drive file manager restore"},
    {"👨‍💻",0xFFEC4899,"Developer Info","Developer ও অন্য App",6,"ডেভেলপার অ্যাপ"}};
   java.util.function.Consumer<String> runSearch=qRaw->{res.removeAllViews();
    String q=qRaw.toLowerCase(Locale.ENGLISH).trim();if(q.isEmpty())return;
@@ -1551,16 +1553,17 @@ public class MainActivity extends Activity{
       toast("⚠️ Update যাচাই হয়নি — Internet দেখে আবার চেষ্টা করুন");
      else toast("আপনি latest version-এ আছেন ✅");});}));
   content.addView(n);
+  backupCard();
   // About group
   LinearLayout a=card();
   a.addView(sectionHead("📱",0xFFEC4899,"App সম্পর্কে","Feature, Developer, Privacy ও সাহায্য"));
   a.addView(row("⭐",GOLD,"সব Feature","App-এ যা যা আছে একসাথে দেখুন",
    chevron(),v->allFeatures()));
   a.addView(row("👨‍💻",0xFFEC4899,"Developer Info",
-   "Developer ও আমার অন্য ৮টি App",chevron(),v->goPage(6)));
+   "Developer ও আমার অন্য ৯টি App",chevron(),v->goPage(6)));
   a.addView(row("🛡️",0xFF059669,"Privacy","আপনার তথ্য কোথায় থাকে",
    chevron(),v->dialog("🛡️",0xFF059669,"Privacy",
-    "আপনার favourite, recent ও settings শুধু এই ফোনেই থাকে। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS ও দুর্যোগের জন্য GDACS-এ request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
+    "আপনার favourite, recent ও settings এই ফোনে থাকে, আর backup চালু থাকলে আপনার বেছে দেওয়া File Manager/Google Drive folder-এও save হয়। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS ও দুর্যোগের জন্য GDACS-এ request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
   a.addView(row("🐞",0xFFEF4444,"Bug Report","সমস্যা হলে email করে জানান",
    chevron(),v->{String body="সমস্যাটা এখানে লিখুন:\n\n\n"
      +"---\nApp: My Weather App v"+UpdateChecker.cur(this)
@@ -1573,13 +1576,6 @@ public class MainActivity extends Activity{
       +Uri.encode("My Weather App Bug Report v"+UpdateChecker.cur(this))
       +"&body="+Uri.encode(body)));
     try{startActivity(i);}catch(Exception e){toast("Email app পাওয়া যায়নি");}}));
-  a.addView(row("💾",0xFF0F766E,"Backup Export",
-   "Favourite, Recent ও Settings file আকারে save/share করুন",chevron(),v->exportBackup()));
-  a.addView(row("📥",0xFF0369A1,"Backup Import",
-   "আগের backup file থেকে ফিরিয়ে আনুন",chevron(),v->{
-    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-    i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);
-    try{startActivityForResult(i,77);}catch(Exception e){toast("File বাছাই করা যায়নি");}}));
   content.addView(a);
   // Footer identity card
   LinearLayout foot=card();foot.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1590,58 +1586,193 @@ public class MainActivity extends Activity{
    +" • আবহাওয়া: Open-Meteo • ভূমিকম্প: USGS",12,MUTED,false);
   fv.setGravity(Gravity.CENTER);foot.addView(fv);
   content.addView(foot);}
- void exportBackup(){try{
-   JSONObject o=new JSONObject();
-   o.put("app","MyWeatherApp");o.put("version",UpdateChecker.cur(this));
-   o.put("place",place);o.put("lat",lat);o.put("lon",lon);
-   o.put("recent",p.getString("recent",""));
-   JSONArray fav=new JSONArray();
-   for(String e:p.getStringSet("fav",new HashSet<>()))fav.put(e);
-   o.put("fav",fav);
-   JSONObject st=new JSONObject();
-   for(String k:new String[]{"theme","wind_unit","rain_unit","press_unit"})
-    st.put(k,p.getString(k,""));
-   for(String k:new String[]{"fahrenheit","notif","autoupd","alert_rain",
-     "alert_storm","alert_lightning","alert_heat","alert_cold","alert_fog","alert_quake"})
-    st.put(k,p.getBoolean(k,k.equals("fahrenheit")?false:true));
-   o.put("settings",st);
-   java.io.File f=new java.io.File(getCacheDir(),"weather-backup.json");
-   java.io.FileWriter fw=new java.io.FileWriter(f);fw.write(o.toString(2));fw.close();
-   Intent i=new Intent(Intent.ACTION_SEND);
-   i.setType("application/json");
-   i.putExtra(Intent.EXTRA_STREAM,ShareProvider.uriFor(this,f));
-   i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-   startActivity(Intent.createChooser(i,"Backup share/save করুন"));
-  }catch(Exception e){toast("Backup তৈরি হয়নি");}}
+ /** Backup card: File Manager / Google Drive folder chosen once
+  *  (persistable SAF permission), then a silent auto backup every
+  *  day at 9:00 pm Asia/Dhaka — Change Folder, Refresh, Restore
+  *  (Yes/No) and the last backup time live here. */
+ void backupCard(){
+  BackupManager.Info in=BackupManager.status(this,false);
+  LinearLayout b=card();
+  b.addView(sectionHead("💾",0xFF0F766E,"Backup",
+   "Settings, Favourite ও Recent জায়গা — প্রতিদিন রাত ৯টায় (Asia/Dhaka) auto backup, notification আসবে না"));
+  if(!in.folderSet){
+   b.addView(row("📁",0xFF0F766E,"Backup folder বাছুন",
+    "একবার folder বেছে permission দিলেই হবে — app বন্ধ থাকলেও রাত ৯টায় backup হবে",null,null));
+   addBtn(b,"📁 File Manager-এ backup",true,v->chooseBackupFolder("File Manager"));
+   addBtn(b,"☁️ Google Drive-এ backup",false,v->chooseBackupFolder("Google Drive"));
+   b.addView(row("⚠️",0xFFDC2626,"Permission সতর্কতা",
+    "Folder বাছার সময় permission না দিলে auto backup হবে না। Google Drive বাছলে Drive থেকে folder select করুন।",null,null));
+  }else{
+   b.addView(row("✅",0xFF059669,"Backup চালু আছে",
+    in.kind+(in.folderName.isEmpty()?"":" • "+in.folderName)
+    +" folder-এ প্রতিদিন রাত ৯টায় (Asia/Dhaka) auto backup",null,null));
+   String last=in.lastAt>0?BackupManager.fmt(in.lastAt)+" (Asia/Dhaka)":"এখনো হয়নি";
+   b.addView(row("🕘",0xFF0369A1,"শেষ backup",
+    last+(in.lastAt>0?(in.lastOk?" • ✅ সফল":" • ⚠️ শেষবার হয়নি"):""),null,null));
+   if(!in.permissionOk)
+    b.addView(row("⚠️",0xFFDC2626,"Backup folder-এর permission নেই",
+     "Permission হারিয়ে গেছে — Change Folder দিয়ে আবার folder বেছে permission দিন, নাহলে auto backup হবে না",null,null));
+   if(Build.VERSION.SDK_INT>=31&&!BackupManager.exactAlarmAllowed(this)){
+    b.addView(row("⏰",0xFFF59E0B,"Exact alarm permission বন্ধ",
+     "Permission না থাকলে রাত ৯টার backup কিছুটা দেরিতে হতে পারে",chevron(),
+     v->{try{startActivity(new Intent(
+       android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+       Uri.parse("package:"+getPackageName())));}
+      catch(Exception e){toast("Settings খোলা যায়নি");}}));}
+   addBtn(b,"💾 এখনই Backup করুন",true,v->manualBackupNow());
+   LinearLayout two=new LinearLayout(this);two.setOrientation(LinearLayout.HORIZONTAL);
+   Button rf=btn("🔄 Refresh",false);rf.setOnClickListener(v->refreshBackup());
+   Button ch=btn("📂 Change Folder",false);ch.setOnClickListener(v->changeFolderDialog());
+   LinearLayout.LayoutParams lp1=new LinearLayout.LayoutParams(0,-2,1);
+   lp1.setMargins(0,dp(5),dp(4),dp(5));two.addView(rf,lp1);
+   LinearLayout.LayoutParams lp2=new LinearLayout.LayoutParams(0,-2,1);
+   lp2.setMargins(dp(4),dp(5),0,dp(5));two.addView(ch,lp2);
+   b.addView(two);
+   addBtn(b,"♻️ Restore করুন",false,v->restoreFromFolder());
+  }
+  b.addView(row("📥",0xFF0369A1,"আগের backup file থেকে Restore",
+   "আগের version-এর export করা file থেকেও ফিরিয়ে আনা যাবে",chevron(),v->{
+    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+    try{startActivityForResult(i,77);}catch(Exception e){toast("File বাছাই করা যায়নি");}}));
+  content.addView(b);}
+ void chooseBackupFolder(String kind){
+  pendingBackupKind=kind;
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+  body.addView(row(kind.equals("Google Drive")?"☁️":"📁",0xFF0F766E,
+   kind+" folder বাছুন",
+   "একবারই permission লাগবে। Folder বেছে \"Use this folder / Allow\" চাপুন — তারপর প্রতিদিন রাত ৯টায় (Asia/Dhaka) নিজে থেকে backup হবে, app বন্ধ থাকলেও, কোনো notification ছাড়াই।"
+   +(kind.equals("Google Drive")
+     ?" পরের screen-এ Google Drive বেছে folder select করুন।":"")
+   +" Permission না দিলে auto backup হবে না।",null,null));
+  final AlertDialog[] holder=new AlertDialog[1];
+  Button go=btn("📂 Folder বাছুন",true);
+  go.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+   i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+    |Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+    |Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+   try{startActivityForResult(i,78);}
+   catch(Exception e){toast("Folder বাছাই করা যায়নি");}});
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.setMargins(0,dp(8),0,dp(4));body.addView(go,lp);
+  Button no=btn("বাতিল",false);
+  no.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
+  body.addView(no,new LinearLayout.LayoutParams(-1,-2));
+  holder[0]=styledDialog("💾",0xFF0F766E,"Backup folder",body);}
+ void changeFolderDialog(){
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+  body.addView(row("📂",0xFF0F766E,"নতুন backup folder",
+   "নতুন folder বাছলে পরের backup থেকে সেখানেই save হবে। পুরোনো folder-এর file মুছে ফেলা হবে না।",null,null));
+  final AlertDialog[] holder=new AlertDialog[1];
+  Button fm=btn("📁 File Manager",true);
+  fm.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   chooseBackupFolder("File Manager");});
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+  lp.setMargins(0,dp(8),0,dp(4));body.addView(fm,lp);
+  Button gd=btn("☁️ Google Drive",false);
+  gd.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   chooseBackupFolder("Google Drive");});
+  body.addView(gd,new LinearLayout.LayoutParams(-1,-2));
+  holder[0]=styledDialog("📂",0xFF0F766E,"Change Folder",body);}
+ void manualBackupNow(){
+  toast("💾 Backup হচ্ছে…");
+  new Thread(()->{boolean ok=BackupManager.performBackup(this);
+   runOnUiThread(()->{if(isFinishing()||isDestroyed())return;
+    toast(ok?"✅ Backup হয়ে গেছে":"⚠️ Backup হয়নি — folder/permission দেখুন");
+    if(page==4)showMain();});}).start();}
+ void refreshBackup(){
+  toast("🔄 Backup যাচাই হচ্ছে…");
+  new Thread(()->{BackupManager.Info in=BackupManager.status(this,true);
+   runOnUiThread(()->{if(isFinishing()||isDestroyed())return;
+    if(!in.permissionOk)toast("⚠️ Folder-এর permission নেই — Change Folder করুন");
+    else if(!in.fileExists)toast("ℹ️ Folder-এ এখনো backup file নেই — এখনই Backup করুন");
+    else if(!in.fileValid)toast("⚠️ Backup file নষ্ট — এখনই নতুন Backup করুন");
+    else toast("✅ Backup ঠিক আছে • "+BackupManager.fmt(in.fileAt));
+    if(page==4)showMain();});}).start();}
+ void restoreFromFolder(){
+  toast("♻️ Backup যাচাই হচ্ছে…");
+  new Thread(()->{
+   try{BackupManager.Parsed r=BackupManager.readFolderBackup(this);
+    runOnUiThread(()->confirmRestore(r));
+   }catch(Exception e){
+    String m=String.valueOf(e.getMessage());
+    runOnUiThread(()->toast(m.equals("no file")
+     ?"ℹ️ Folder-এ backup file নেই — আগে backup করুন"
+     :m.equals("permission")
+     ?"⚠️ Folder-এর permission নেই — Change Folder করুন"
+     :"⚠️ Backup file নষ্ট — Restore করা হয়নি, আপনার settings ঠিক আছে"));
+   }}).start();}
+ /** Yes/No before anything is overwritten. */
+ void confirmRestore(BackupManager.Parsed r){
+  if(isFinishing()||isDestroyed())return;
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+  String when=r.exportedAt>0?BackupManager.fmt(r.exportedAt)+" (Asia/Dhaka)":"আগের backup";
+  body.addView(row("♻️",0xFF0369A1,"Restore করবেন?",
+   "Backup: "+when+"\nজায়গা: "+(r.place.isEmpty()?"—":r.place)
+   +"\nFavourite: "+r.favCount+"টি • Recent: "+r.recentCount+"টি"
+   +(r.fromPrev?"\n\n⚠️ মূল backup file নষ্ট/নেই — আগের ভালো backup থেকে Restore হবে।":"")
+   +"\n\nYes চাপলে এখনকার Settings, Favourite ও Recent এই backup দিয়ে বদলে যাবে।",null,null));
+  final AlertDialog[] holder=new AlertDialog[1];
+  LinearLayout two=new LinearLayout(this);two.setOrientation(LinearLayout.HORIZONTAL);
+  Button yes=btn("✅ Yes, Restore করুন",true);
+  yes.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();
+   if(BackupManager.applyParsed(this,r))afterRestore();
+   else toast("⚠️ Restore হয়নি");});
+  Button no=btn("❌ No",false);
+  no.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();});
+  LinearLayout.LayoutParams lp1=new LinearLayout.LayoutParams(0,-2,1);
+  lp1.setMargins(0,dp(8),dp(4),0);two.addView(yes,lp1);
+  LinearLayout.LayoutParams lp2=new LinearLayout.LayoutParams(0,-2,1);
+  lp2.setMargins(dp(4),dp(8),0,0);two.addView(no,lp2);
+  body.addView(two);
+  holder[0]=styledDialog("♻️",0xFF0369A1,"Restore",body);}
+ void afterRestore(){
+  place=p.getString("place","Dhaka");
+  lat=safeD(p.getString("lat","23.8103"),23.8103);
+  lon=safeD(p.getString("lon","90.4125"),90.4125);
+  if(!validCoords(lat,lon)){lat=23.8103;lon=90.4125;place="Dhaka";}
+  fahrenheit=p.getBoolean("fahrenheit",false);
+  weather=loadCache(lat,lon);
+  fetchedAt=weather==null?0:p.getLong(cacheKey(lat,lon)+"_at",0);
+  offline=weather!=null;
+  UpdateChecker.schedule(this);BackupManager.schedule(this);
+  showMain();fetchAll(true,false);
+  toast("✅ Backup ফিরিয়ে আনা হয়েছে");
+  if(p.getBoolean("autoupd",true)){lastUpdateCheck=0;autoUpdateCheck(true);}}
  protected void onActivityResult(int req,int res,Intent data){
   super.onActivityResult(req,res,data);
-  if(req!=77||res!=RESULT_OK||data==null||data.getData()==null)return;
+  if(res!=RESULT_OK||data==null||data.getData()==null)return;
+  Uri uri=data.getData();
+  if(req==78){ // backup folder picked: keep permission once, forever
+   int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION
+    |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+   try{getContentResolver().takePersistableUriPermission(uri,flags);}
+   catch(Exception e){toast("⚠️ Permission রাখা যায়নি — আবার folder বাছুন");return;}
+   String kind=BackupManager.kindOf(uri);
+   p.edit().putString("backup_tree_uri",uri.toString())
+    .putString("backup_kind",kind).apply();
+   BackupManager.schedule(this);
+   toast("💾 "+kind+" folder ঠিক হয়েছে — প্রথম backup হচ্ছে…");
+   new Thread(()->{
+    String name=BackupManager.folderName(this,uri);
+    if(!name.isEmpty())p.edit().putString("backup_folder_name",name).apply();
+    boolean ok=BackupManager.performBackup(this);
+    runOnUiThread(()->{if(isFinishing()||isDestroyed())return;
+     toast(ok?"✅ Backup চালু — প্রতিদিন রাত ৯টায় auto backup হবে"
+      :"⚠️ Folder ঠিক হয়েছে, কিন্তু প্রথম backup হয়নি — Refresh করে দেখুন");
+     if(page==4)showMain();});}).start();
+   if(page==4)showMain();
+   return;}
+  if(req!=77)return;
   new Thread(()->{try{
-    java.io.InputStream in=getContentResolver().openInputStream(data.getData());
-    java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
-    byte[]buf=new byte[8192];int n;
-    while(in!=null&&(n=in.read(buf))>0){out.write(buf,0,n);
-     if(out.size()>1024*1024)throw new Exception("too large");}
-    JSONObject o=new JSONObject(out.toString("UTF-8"));
-    if(!"MyWeatherApp".equals(o.optString("app")))throw new Exception("bad backup");
-    SharedPreferences.Editor ed=p.edit();
-    JSONArray fav=o.optJSONArray("fav");Set<String> favSet=new HashSet<>();
-    if(fav!=null)for(int i=0;i<fav.length();i++)
-     if(parsePlaceEntry(fav.optString(i))!=null)favSet.add(fav.optString(i));
-    ed.putStringSet("fav",favSet);
-    ed.putString("recent",o.optString("recent",""));
-    JSONObject st=o.optJSONObject("settings");
-    if(st!=null){
-     for(String k:new String[]{"theme","wind_unit","rain_unit","press_unit"})
-      if(!st.optString(k).isEmpty())ed.putString(k,st.optString(k));
-     for(String k:new String[]{"fahrenheit","notif","autoupd","alert_rain",
-       "alert_storm","alert_lightning","alert_heat","alert_cold","alert_fog","alert_quake"})
-      if(st.has(k))ed.putBoolean(k,st.optBoolean(k));}
-    ed.apply();fahrenheit=p.getBoolean("fahrenheit",false);
-    runOnUiThread(()->{UpdateChecker.schedule(this);showMain();
-     toast("✅ Backup ফিরিয়ে আনা হয়েছে");
-     if(p.getBoolean("autoupd",true)){lastUpdateCheck=0;autoUpdateCheck(true);}});
-   }catch(Exception e){runOnUiThread(()->toast("⚠️ Backup file ঠিক নয়"));}}).start();}
+    BackupManager.Parsed r=BackupManager.parseAndValidate(
+     BackupManager.readUri(this,uri));
+    runOnUiThread(()->confirmRestore(r));
+   }catch(Exception e){
+    runOnUiThread(()->toast("⚠️ Backup file ঠিক নয় — Restore করা হয়নি"));}}).start();}
+
  void allFeatures(){LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
   Object[][] feats={{"🏠",0xFF0EA5E9,"Home","এখনকার তাপমাত্রা, অবস্থা, alert banner, বাংলা/English feature search",0},
    {"🌡️",0xFFF97316,"Details","বাতাস, আর্দ্রতা, চাপ, মেঘ, UV, সূর্যোদয়-সূর্যাস্ত, চাঁদ",0},
@@ -1653,10 +1784,10 @@ public class MainActivity extends Activity{
    {"🛡️",0xFF059669,"নিরাপত্তা Guide","দুর্যোগে কী করবেন + জরুরি 999",2},
    {"📍",0xFF14B8A6,"Places","বাংলা/English search, GPS, favourite (নাম বদলানো যায়), recent",3},
    {"⚙️",0xFF64748B,"Settings","°C/°F, বাতাস/বৃষ্টি/চাপের একক, Dark/Mid/Light/System, notification, auto update",4},
-   {"💾",0xFF0F766E,"Backup","Favourite, Recent ও Settings export/import",4},
+   {"💾",0xFF0F766E,"Backup","File Manager/Google Drive folder-এ প্রতিদিন রাত ৯টায় auto backup, Change/Refresh/Restore",4},
    {"📴",0xFF94A3B8,"Offline","শেষ save করা আবহাওয়া ও ভূমিকম্পের তালিকা, পুরোনো হলে সতর্কতা",0},
    {"🔄",0xFF059669,"Update","নতুন version এলে popup ও notification, app-এর ভিতরেই download/install",4},
-   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৮টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
+   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৯টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
   final AlertDialog[] holder=new AlertDialog[1];
   for(Object[]x:feats)body.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],
    chevron(),v->{if(holder[0]!=null)holder[0].dismiss();
@@ -1730,7 +1861,7 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-2,-2);ap.setMargins(dp(6),0,0,0);chipRow2.addView(ac,ap);
   chips.addView(chipRow2);
   l.addView(chips);content.addView(l);
-  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৮টি app — button চাপলেই latest download খুলবে"));
+  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৯টি app — button চাপলেই latest download খুলবে"));
   a.addView(promoCard("1","My Strength Builder","You are stronger than the urge.","Open Now",
    R.drawable.promo_strength_builder,"https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"));
   a.addView(promoCard("2","My Step Counter","Walk daily, stay healthy.","Open Now",
@@ -1747,6 +1878,8 @@ public class MainActivity extends Activity{
    R.drawable.promo_calculator_pro,"https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"));
   a.addView(promoCard("9","My Theme","Dark wallpapers, themes and fonts.","Open Now",
    R.drawable.promo_theme,"https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk"));
+  a.addView(promoCard("10","My Ramadan","Sehri, Iftar, Quran and duas.","Open Now",
+   R.drawable.promo_ramadan,"https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk"));
   content.addView(a);}
 
  void manualRefresh(){
