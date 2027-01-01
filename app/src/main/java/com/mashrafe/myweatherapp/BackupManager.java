@@ -20,7 +20,8 @@ public class BackupManager{
  static final Object LOCK=new Object();
  static final String[] STR_KEYS={"theme","wind_unit","rain_unit","press_unit"};
  static final String[] BOOL_KEYS={"fahrenheit","notif","autoupd","alert_rain",
-  "alert_storm","alert_lightning","alert_heat","alert_cold","alert_fog","alert_quake"};
+  "alert_storm","alert_lightning","alert_heat","alert_cold","alert_fog","alert_quake",
+  "alert_bdcyclone","alert_bdflood","alert_bdweather","alert_bdother","alert_fast"};
 
  public static class Info{
   boolean folderSet=false,permissionOk=false,fileExists=false,fileValid=false,lastOk=false;
@@ -232,9 +233,9 @@ public class BackupManager{
   return "";}
  static void writeDoc(Context c,Uri doc,String text)throws Exception{
   OutputStream out=null;
-  try{out=c.getContentResolver().openOutputStream(doc,"wt");}
+  try{out=c.getContentResolver().openOutputStream(doc,"w");}
   catch(Exception e){out=null;}
-  if(out==null)out=c.getContentResolver().openOutputStream(doc,"w");
+  if(out==null)out=c.getContentResolver().openOutputStream(doc,"wt");
   if(out==null)throw new Exception("cannot write");
   try{out.write(text.getBytes("UTF-8"));out.flush();}
   finally{out.close();}}
@@ -242,9 +243,43 @@ public class BackupManager{
   try{if(doc!=null)DocumentsContract.deleteDocument(c.getContentResolver(),doc);}
   catch(Exception ignored){}}
 
- /** Write the backup now. Goes to a temp file first and is read
-  *  back + checksum-verified before it replaces the previous
-  *  backup, so a failed write never destroys the last good one.
+ /** All backup files in the folder, newest first:
+  *  timestamped files (current scheme), then legacy FILE, PREV.
+  *  Each entry {docUri, name, lastModified}. */
+ static List<Object[]> listBackups(Context c,Uri tree){
+  List<Object[]> out=new ArrayList<>();
+  Cursor cur=null;
+  try{Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
+     tree,DocumentsContract.getTreeDocumentId(tree));
+   cur=c.getContentResolver().query(children,new String[]{
+    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+    DocumentsContract.Document.COLUMN_LAST_MODIFIED},null,null,null);
+   if(cur==null)return out;
+   while(cur.moveToNext()){
+    String name=cur.getString(1);
+    if(name==null)continue;
+    boolean stamped=name.startsWith("MyWeatherApp-backup-")
+     &&name.endsWith(".json");
+    if(!stamped&&!name.equals(FILE)&&!name.equals(PREV))continue;
+    Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,cur.getString(0));
+    out.add(new Object[]{doc,name,cur.isNull(2)?0L:cur.getLong(2)});}
+  }catch(Exception ignored){}
+  finally{if(cur!=null)cur.close();}
+  out.sort((a,b)->{
+   String na=(String)a[1],nb=(String)b[1];
+   int ra=na.equals(FILE)?1:na.equals(PREV)?2:0;
+   int rb=nb.equals(FILE)?1:nb.equals(PREV)?2:0;
+   if(ra!=rb)return ra-rb;
+   return nb.compareTo(na);});
+  return out;}
+ /** Write the backup now, Drive-safely: a brand-new timestamped
+  *  file is written directly (no temp file / rename / instant
+  *  read-back — Google Drive's provider uploads asynchronously,
+  *  so those fail there even though the write itself works).
+  *  The previous backups are never touched by the write; old ones
+  *  are pruned only after the new file is verified readable, so
+  *  a corrupt new backup can never destroy the last good one.
   *  Silent: never posts a notification. */
  public static boolean performBackup(Context c){
   synchronized(LOCK){
@@ -257,57 +292,54 @@ public class BackupManager{
     return false;}
    try{
     String text=envelope(buildData(c));
+    parseAndValidate(text); // never write an invalid envelope
     Uri treeDoc=DocumentsContract.buildDocumentUriUsingTree(
      tree,DocumentsContract.getTreeDocumentId(tree));
-    Object[] oldTmp=findChild(c,tree,TMP);
-    if(oldTmp!=null)deleteQuiet(c,(Uri)oldTmp[0]);
-    Uri tmp=DocumentsContract.createDocument(
-     c.getContentResolver(),treeDoc,"application/json",TMP);
-    if(tmp==null)throw new Exception("create failed");
-    writeDoc(c,tmp,text);
-    parseAndValidate(readUri(c,tmp)); // read-back corruption guard
-    Object[] old=findChild(c,tree,FILE);
-    if(old!=null){ // keep last good backup as .prev before replacing
-     try{String prevText=readUri(c,(Uri)old[0]);
-      parseAndValidate(prevText);
-      Object[] prev=findChild(c,tree,PREV);
-      Uri prevDoc=prev!=null?(Uri)prev[0]:DocumentsContract.createDocument(
-       c.getContentResolver(),treeDoc,"application/json",PREV);
-      if(prevDoc!=null)writeDoc(c,prevDoc,prevText);
-     }catch(Exception ignored){}
-     deleteQuiet(c,(Uri)old[0]);}
-    Uri renamed=null;
-    try{renamed=DocumentsContract.renameDocument(
-      c.getContentResolver(),tmp,FILE);}catch(Exception ignored){}
-    if(renamed==null){ // provider cannot rename: copy the verified bytes
-     Uri fin=DocumentsContract.createDocument(
-      c.getContentResolver(),treeDoc,"application/json",FILE);
-     if(fin==null)throw new Exception("create final failed");
-     writeDoc(c,fin,text);
-     parseAndValidate(readUri(c,fin));
-     deleteQuiet(c,tmp);
-    }else parseAndValidate(readUri(c,renamed));
+    SimpleDateFormat f=new SimpleDateFormat(
+     "yyyyMMdd-HHmmss",Locale.ENGLISH);
+    f.setTimeZone(TimeZone.getTimeZone("Asia/Dhaka"));
+    String name="MyWeatherApp-backup-"+f.format(new Date())+".json";
+    Uri doc=DocumentsContract.createDocument(
+     c.getContentResolver(),treeDoc,"application/json",name);
+    if(doc==null)throw new Exception("create failed");
+    writeDoc(c,doc,text);
+    // Verify with retries: Drive may need a moment before the
+    // just-written bytes are readable.
+    boolean verified=false;
+    for(int i=0;i<6&&!verified;i++){
+     try{parseAndValidate(readUri(c,doc));verified=true;}
+     catch(Exception e){
+      try{Thread.sleep(1500);}catch(Exception ignored){}}}
     p.edit().putLong("backup_last_at",System.currentTimeMillis())
      .putBoolean("backup_last_ok",true).putString("backup_error","").apply();
+    if(verified){
+     // Keep the newest two timestamped backups; prune the rest.
+     // Legacy FILE/PREV are left alone (user's old backups).
+     int kept=0;
+     for(Object[]e:listBackups(c,tree)){
+      String n=(String)e[1];
+      if(n.equals(FILE)||n.equals(PREV))continue;
+      if(++kept>2)deleteQuiet(c,(Uri)e[0]);}}
     return true;
    }catch(Exception e){
     p.edit().putBoolean("backup_last_ok",false)
      .putString("backup_error",String.valueOf(e.getMessage())).apply();
     return false;}}}
- /** Read + validate the folder backup without applying it. */
+ /** Read + validate the newest usable folder backup (newest
+  *  timestamped first, then legacy files) without applying it.
+  *  A corrupt newest file falls back to the previous good one. */
  public static Parsed readFolderBackup(Context c)throws Exception{
   Uri tree=treeUri(c);
   if(tree==null)throw new Exception("no folder");
   if(!permissionOk(c,tree))throw new Exception("permission");
-  Object[] f=findChild(c,tree,FILE);
-  if(f!=null){
-   try{return parseAndValidate(readUri(c,(Uri)f[0]));}
-   catch(Exception corrupt){ /* fall through to previous backup */ }}
-  Object[] prev=findChild(c,tree,PREV);
-  if(prev!=null){
-   Parsed r=parseAndValidate(readUri(c,(Uri)prev[0]));
-   r.fromPrev=true;return r;}
-  throw new Exception(f==null?"no file":"corrupt");}
+  List<Object[]> files=listBackups(c,tree);
+  if(files.isEmpty())throw new Exception("no file");
+  boolean first=true;
+  for(Object[]e:files){
+   try{Parsed r=parseAndValidate(readUri(c,(Uri)e[0]));
+    r.fromPrev=!first;return r;}
+   catch(Exception corrupt){first=false;}}
+  throw new Exception("corrupt");}
  /** Light status from prefs (UI thread) or deep status that also
   *  checks the file in the folder (background thread only). */
  public static Info status(Context c,boolean deep){
@@ -321,10 +353,11 @@ public class BackupManager{
   in.error=p.getString("backup_error","");
   in.permissionOk=permissionOk(c,tree);
   if(deep&&in.folderSet&&in.permissionOk){
-   Object[] f=findChild(c,tree,FILE);
-   in.fileExists=f!=null;
-   if(f!=null){in.fileAt=(Long)f[1];
-    try{Parsed r=parseAndValidate(readUri(c,(Uri)f[0]));
+   List<Object[]> files=listBackups(c,tree);
+   in.fileExists=!files.isEmpty();
+   if(in.fileExists){
+    in.fileAt=(Long)files.get(0)[2];
+    try{Parsed r=readFolderBackup(c);
      in.fileValid=true;
      if(r.exportedAt>0)in.fileAt=r.exportedAt;
     }catch(Exception e){in.fileValid=false;in.error="corrupt";}}}

@@ -7,8 +7,10 @@ public class UpdateReceiver extends BroadcastReceiver{
  public void onReceive(Context c,Intent i){
   final PendingResult pending=goAsync();
   new Thread(()->{try{
-   if(Intent.ACTION_BOOT_COMPLETED.equals(i==null?"":i.getAction()))
-    UpdateChecker.schedule(c);
+   String act=i==null?"":i.getAction();
+   if(Intent.ACTION_BOOT_COMPLETED.equals(act)
+     ||Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)){
+    UpdateChecker.schedule(c);FastAlerts.sync(c);}
    if(c.getSharedPreferences("w",0).getBoolean("autoupd",true)){
     try{String[]r=UpdateChecker.fetchLatest();
      if(UpdateChecker.storeLatest(c,r[0],r[1],r[2]))
@@ -19,7 +21,7 @@ public class UpdateReceiver extends BroadcastReceiver{
     QuakeAlerts.fetchAndCheck(c);
    WeatherAlerts.fetchAndCheck(c);
    BdDisasters.fetchAndCheck(c);
-   DisasterService.sync(c); // may be refused from background; app open retries
+   FastAlerts.sync(c); // re-arm the fast-check alarm chain
   }finally{pending.finish();}}).start();
  }
 }

@@ -5,7 +5,8 @@ Data: Open-Meteo (weather + 3-day advance warnings for the 8 divisional
 cities of Bangladesh), USGS (earthquakes) and GDACS (live disaster
 events: cyclone, flood, volcano, drought, wildfire). Bangladesh
 disasters are highlighted in a green-red section at the top of the
-Disaster page and notified (optional fast-alert foreground service:
+Disaster page and notified 
+(optional fast alerts with no persistent notification:
 quake check every minute, cyclone/flood every 5 minutes).
 No account needed. Places search works in Bangla and English.
 Settings, favourites and recent places back up automatically every day at

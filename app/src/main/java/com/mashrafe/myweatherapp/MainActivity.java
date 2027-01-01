@@ -171,7 +171,7 @@ public class MainActivity extends Activity{
    }catch(Exception ignored){yearQuake=null;}
   }
   UpdateChecker.schedule(this);BackupManager.schedule(this);
-  DisasterService.sync(this);
+  FastAlerts.sync(this);
   BackupManager.catchUpIfMissed(this);splash();
   p.edit().remove("cache").remove("cacheAt").apply(); // old unbound cache dropped
   weather=loadCache(lat,lon);
@@ -629,13 +629,20 @@ public class MainActivity extends Activity{
    {"bdother","🏜️",0xFFD97706,"খরা/দাবানল/আগ্নেয়গিরি (বাংলাদেশ)",
     "GDACS Orange/Red level হলে"},
    {"fast","⚡",0xFFDC2626,"দ্রুত Alert (সবচেয়ে দ্রুত notification)",
-    "চালু থাকলে প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই — কাজ নীরবে চলবে, বড় notification দেখা যাবে না (Android-এর নিয়মে একদম ছোট silent notification থাকতে পারে), battery একটু বেশি যাবে"}};
+    "চালু থাকলে প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই — কোনো স্থায়ী notification দেখা যাবে না, battery একটু বেশি যাবে"}};
   for(Object[]x:ba){String key=(String)x[0];
    bd.addView(switchRow((String)x[1],(Integer)x[2],(String)x[3],(String)x[4],
     p.getBoolean("alert_"+key,true),(v,chk)->{p.edit().putBoolean("alert_"+key,chk).apply();
-    UpdateChecker.schedule(this);DisasterService.sync(this);}));}
-  TextView bn=tv("সৎ কথা: notification source-এর তথ্য আসার পরেই যেতে পারে। ভূমিকম্প USGS-এ আসতে কয়েক মিনিট লাগতে পারে, ঘূর্ণিঝড়/বন্যা GDACS-এর update অনুযায়ী, পূর্বাভাস Open-Meteo অনুযায়ী — ঘটনার ১–২ সেকেন্ডে notification কোনো source-ই দিতে পারে না। দ্রুত Alert চালু থাকলে app-এর দিক থেকে দেরি সবচেয়ে কম (১–৫ মিনিটের মধ্যে যাচাই)।",12,0xFFFFE4E6,false);
+    UpdateChecker.schedule(this);FastAlerts.sync(this);}));}
+  TextView bn=tv("সৎ কথা: notification source-এর তথ্য আসার পরেই যেতে পারে। ভূমিকম্প USGS-এ আসতে কয়েক মিনিট লাগতে পারে, ঘূর্ণিঝড়/বন্যা GDACS-এর update অনুযায়ী, পূর্বাভাস Open-Meteo অনুযায়ী — ঘটনার ১–২ সেকেন্ডে notification কোনো source-ই দিতে পারে না। দ্রুত Alert চালু থাকলে app-এর দিক থেকে দেরি সবচেয়ে কম (১–৫ মিনিটের মধ্যে যাচাই; ফোন গভীর ঘুমে থাকলে Android যাচাই কিছুটা দেরি করাতে পারে)।",12,0xFFFFE4E6,false);
   bn.setPadding(0,dp(8),0,0);bd.addView(bn);
+  if(p.getBoolean("alert_fast",true)&&!FastAlerts.exactAllowed(this))
+   bd.addView(row("⏰",0xFFF59E0B,"Exact alarm permission বন্ধ",
+    "Permission দিলে দ্রুত Alert-এর ১ মিনিটের যাচাই সবচেয়ে নির্ভুল সময়ে হবে; না দিলে Android কিছুটা দেরি করাতে পারে",chevron(),
+    v->{try{startActivity(new Intent(
+      android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+      Uri.parse("package:"+getPackageName())));}
+     catch(Exception e){toast("Settings খোলা যায়নি");}}));
   content.addView(bd);}
 
  void forecast(){LinearLayout l=card();
@@ -811,7 +818,7 @@ public class MainActivity extends Activity{
    if(!k.equals(curKey)){curKey=k;
     if(!k.isEmpty()){Integer c=counts.get(k);
      addDateHeader(parent,k,c==null?0:c,loadedOnly);}}
-   if(addQuakeCard(parent,f,true,startSerial+idx-1))shown++;}
+   if(addQuakeCard(parent,f,true,startSerial+shown))shown++;}
   return shown;}
  /** UTC ISO instant for a Dhaka calendar date start (00:00 Asia/Dhaka). */
  String dhakaDayStartUtc(String key){
@@ -967,7 +974,7 @@ public class MainActivity extends Activity{
   yearFilterDate=key==null?"":key;
   pageScroll[7]=0;fetchYearQuakes();render();}
  void yearQuakesPage(){
-  int yr=Calendar.getInstance().get(Calendar.YEAR);
+  int yr=Calendar.getInstance(DHAKA).get(Calendar.YEAR);
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   head.setBackground(grad(0xFF991B1B,0xFFEA580C,24));head.setElevation(dp(8));head.setPadding(dp(14),dp(14),dp(14),dp(14));
   LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.setMargins(dp(14),dp(7),dp(14),dp(7));head.setLayoutParams(hp);
@@ -1047,6 +1054,7 @@ public class MainActivity extends Activity{
   ht.addView(tv("প্রাকৃতিক দুর্যোগ",19,0xFFFFFFFF,true));
   ht.addView(tv("Information ও Alert — ভূমিকম্প আগে থেকে নিশ্চিত বলা যায় না। হওয়ার পর USGS তথ্য এলে এখানে magnitude, জায়গা ও দূরত্ব দেখাবে।",12,0xFFFFE4E6,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));content.addView(head);
+  bdDisasterSection();
   LinearLayout q=card();
   String qSub="শেষ ২৪ ঘণ্টা • সবচেয়ে নতুন ১০টা • তারিখ অনুযায়ী, সিরিয়াল নম্বরসহ • M2.5+ • Source: USGS"
    +(quakeFetchedAt>0?" • তথ্য: "+fmtDateTime(quakeFetchedAt):"");
@@ -1066,9 +1074,10 @@ public class MainActivity extends Activity{
    // Exactly the newest 10, newest first, grouped by Asia/Dhaka date
    // with Bangla serials ১–১০; Bangladesh cards stay green-red in place.
    java.util.List<JSONObject> feats=new ArrayList<>();
-   if(f!=null)for(int i=0;i<Math.min(10,f.length());i++){
+   if(f!=null)for(int i=0;i<f.length();i++){
     JSONObject fo=f.optJSONObject(i);if(fo!=null)feats.add(fo);}
    feats.sort((a,b)->Long.compare(quakeTime(b),quakeTime(a)));
+   while(feats.size()>10)feats.remove(feats.size()-1);
    int shown=addGroupedQuakes(q,feats,1,10,false);
    if(shown==0)q.addView(row("✅",0xFF059669,"কোনো বড় ভূমিকম্প নেই","শেষ ২৪ ঘণ্টায় M2.5+ ভূমিকম্পের তথ্য নেই",null,null));
    if(quakeFetching)q.addView(row("⏳",0xFF64748B,"নতুন তথ্য আনা হচ্ছে…",
@@ -1628,7 +1637,7 @@ public class MainActivity extends Activity{
   n.addView(switchRow("🔔",0xFFF59E0B,"Notification",
    "Weather ও ভূমিকম্প Alert notification আসবে",
    p.getBoolean("notif",true),(v,chk)->{p.edit().putBoolean("notif",chk).apply();
-    UpdateChecker.schedule(this);DisasterService.sync(this);}));
+    UpdateChecker.schedule(this);FastAlerts.sync(this);}));
   n.addView(switchRow("🔄",0xFF0EA5E9,"Auto Update Check",
    "নতুন version এলে নিজে থেকেই popup ও notification — manual refresh লাগবে না",
    p.getBoolean("autoupd",true),(v,chk)->{p.edit().putBoolean("autoupd",chk).apply();
@@ -1653,7 +1662,7 @@ public class MainActivity extends Activity{
   a.addView(row("⭐",GOLD,"সব Feature","App-এ যা যা আছে একসাথে দেখুন",
    chevron(),v->allFeatures()));
   a.addView(row("👨‍💻",0xFFEC4899,"Developer Info",
-   "Developer ও আমার অন্য ৯টি App",chevron(),v->goPage(6)));
+   "Developer ও আমার অন্য ৮টি App",chevron(),v->goPage(6)));
   a.addView(row("🛡️",0xFF059669,"Privacy","আপনার তথ্য কোথায় থাকে",
    chevron(),v->dialog("🛡️",0xFF059669,"Privacy",
     "আপনার favourite, recent ও settings এই ফোনে থাকে, আর backup চালু থাকলে আপনার বেছে দেওয়া File Manager/Google Drive folder-এও save হয়। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS, দুর্যোগের জন্য GDACS ও বাংলাদেশের ৮ বিভাগীয় শহরের পূর্বাভাসের জন্য Open-Meteo-তে request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
@@ -1953,7 +1962,7 @@ public class MainActivity extends Activity{
    {"💾",0xFF0F766E,"Backup","File Manager/Google Drive folder-এ প্রতিদিন রাত ৯টায় auto backup, Change/Refresh/Restore",4},
    {"📴",0xFF94A3B8,"Offline","শেষ save করা আবহাওয়া ও ভূমিকম্পের তালিকা, পুরোনো হলে সতর্কতা",0},
    {"🔄",0xFF059669,"Update","নতুন version এলে popup ও notification, app-এর ভিতরেই download/install",4},
-   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৯টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
+   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৮টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
   final AlertDialog[] holder=new AlertDialog[1];
   for(Object[]x:feats)body.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],
    chevron(),v->{if(holder[0]!=null)holder[0].dismiss();
@@ -2023,7 +2032,7 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams crp=new LinearLayout.LayoutParams(-2,-2);
   crp.setMargins(0,dp(6),0,0);chipRow2.setLayoutParams(crp);
   chipRow2.addView(chip("Version "+UpdateChecker.cur(this),GOLD,0xFF2A1A00));
-  TextView ac=chip("© 2026",0x33FFFFFF,0xFFFFFFFF);
+  TextView ac=chip("© 2027",0x33FFFFFF,0xFFFFFFFF);
   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-2,-2);ap.setMargins(dp(6),0,0,0);chipRow2.addView(ac,ap);
   chips.addView(chipRow2);
   l.addView(chips);content.addView(l);

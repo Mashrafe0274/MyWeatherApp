@@ -198,8 +198,8 @@ public class QuakeAlerts{
    ctx.getSystemService(Context.NOTIFICATION_SERVICE);
   if(nm==null)return false;
   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(
-   new NotificationChannel("weather","Weather Alert",
-    NotificationManager.IMPORTANCE_DEFAULT));
+   new NotificationChannel("disaster","দুর্যোগ Alert",
+    NotificationManager.IMPORTANCE_HIGH));
   Intent i=new Intent(ctx,MainActivity.class);
   i.putExtra("open_disaster",true);
   i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -208,7 +208,7 @@ public class QuakeAlerts{
    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   String msg="M"+String.format(Locale.ENGLISH,"%.1f",mag)+" • "+place
    +" • প্রায় "+Math.round(dist)+" km দূরে";
-  try{nm.notify(nid,new Notification.Builder(ctx,"weather")
+  try{nm.notify(nid,new Notification.Builder(ctx,"disaster")
     .setSmallIcon(R.mipmap.ic_launcher)
     .setContentTitle(bd?"🇧🇩 বাংলাদেশে ভূমিকম্প Alert":"🌍 ভূমিকম্প Alert")
     .setContentText(msg)
@@ -274,8 +274,10 @@ class WeatherAlerts{
    else if(rainP>=80){key="rain";sev=rainP>=95?2:1;
     msg="আজ ভারী বৃষ্টির সম্ভাবনা বেশি। ছাতা সঙ্গে রাখুন।";}
    if(key==null||!p.getBoolean("alert_"+key,true))return;
-   String day=new java.text.SimpleDateFormat("yyyyMMdd",Locale.ENGLISH)
-    .format(new Date());
+   java.text.SimpleDateFormat dayFmt=
+    new java.text.SimpleDateFormat("yyyyMMdd",Locale.ENGLISH);
+   dayFmt.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Dhaka"));
+   String day=dayFmt.format(new Date());
    String dedupe=day+"|"+key+"|"+pl;
    int prevSev=p.getInt("alerted_sev_"+dedupe.hashCode(),0);
    if(sev<=prevSev)return; // same/worse already sent today; worse re-alerts
