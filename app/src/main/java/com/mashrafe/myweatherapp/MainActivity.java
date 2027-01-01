@@ -629,7 +629,7 @@ public class MainActivity extends Activity{
    {"bdother","🏜️",0xFFD97706,"খরা/দাবানল/আগ্নেয়গিরি (বাংলাদেশ)",
     "GDACS Orange/Red level হলে"},
    {"fast","⚡",0xFFDC2626,"দ্রুত Alert (সবচেয়ে দ্রুত notification)",
-    "চালু থাকলে প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই — উপরে স্থায়ী notification থাকবে, battery একটু বেশি যাবে"}};
+    "চালু থাকলে প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই — কাজ নীরবে চলবে, বড় notification দেখা যাবে না (Android-এর নিয়মে একদম ছোট silent notification থাকতে পারে), battery একটু বেশি যাবে"}};
   for(Object[]x:ba){String key=(String)x[0];
    bd.addView(switchRow((String)x[1],(Integer)x[2],(String)x[3],(String)x[4],
     p.getBoolean("alert_"+key,true),(v,chk)->{p.edit().putBoolean("alert_"+key,chk).apply();
@@ -1229,7 +1229,7 @@ public class MainActivity extends Activity{
    runOnUiThread(()->{gdacsLoading=false;
     if(fr!=null){gdacsText=fr;gdacsAt=p.getLong("gdacs_at",now);gdacsError=false;}
     else if(gdacsStale){gdacsError=gdacsText==null;
-     if(gdacsText==null)gdacsAt=now;} // failure throttle, cache stays
+     if(gdacsText==null)gdacsAt=now-25*60*1000;} // retry in ~5 min, cache stays
     if(page==2||page==0)render();});
   }).start();}
  static String xmlTag(String xml,String tag){

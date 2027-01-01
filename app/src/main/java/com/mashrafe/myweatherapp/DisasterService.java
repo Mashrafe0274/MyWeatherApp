@@ -15,8 +15,12 @@ import org.json.*;
  *  Polling while running: USGS hour feed every 60 s (tiny),
  *  GDACS every 5 min (conditional GET, ~no data when unchanged),
  *  Bangladesh weather scan every 30 min, selected-place weather
- *  alert every 15 min. A persistent low-importance notification
- *  shows it is running, with a stop button. Android may still stop
+ *  alert every 15 min. Android REQUIRES a notification for a
+ *  foreground service — it cannot be hidden completely — so it
+ *  uses the least-visible form allowed: IMPORTANCE_MIN channel
+ *  (minimized in the silent section, no status-bar icon, no sound,
+ *  no badge, hidden on the lock screen). The work keeps running
+ *  exactly as before. Android may still stop
  *  it (force-stop, some battery savers, dataSync time limit); the
  *  15-minute background alarm remains the fallback. */
 public class DisasterService extends Service{
@@ -38,9 +42,18 @@ public class DisasterService extends Service{
  private Notification buildNotification(){
   NotificationManager nm=(NotificationManager)
    getSystemService(NOTIFICATION_SERVICE);
-  if(Build.VERSION.SDK_INT>=26&&nm!=null)nm.createNotificationChannel(
-   new NotificationChannel("fastalert","দ্রুত দুর্যোগ Alert",
-    NotificationManager.IMPORTANCE_LOW));
+  if(Build.VERSION.SDK_INT>=26&&nm!=null){
+   // New channel id: an existing channel's importance cannot be
+   // lowered by the app, so the old LOW channel is deleted and a
+   // MIN (minimized/silent) one replaces it.
+   nm.deleteNotificationChannel("fastalert");
+   NotificationChannel ch=new NotificationChannel(
+    "fastalert_min","দ্রুত দুর্যোগ Alert",
+    NotificationManager.IMPORTANCE_MIN);
+   ch.setShowBadge(false);ch.setSound(null,null);
+   ch.enableVibration(false);ch.enableLights(false);
+   ch.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+   nm.createNotificationChannel(ch);}
   Intent open=new Intent(this,MainActivity.class);
   open.putExtra("open_alerts",true);
   open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -49,11 +62,14 @@ public class DisasterService extends Service{
   Intent stop=new Intent(this,DisasterService.class).setAction(ACTION_STOP);
   PendingIntent spi=PendingIntent.getService(this,78,stop,
    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-  return new Notification.Builder(this,"fastalert")
+  return new Notification.Builder(this,"fastalert_min")
    .setSmallIcon(R.mipmap.ic_launcher)
    .setContentTitle("🇧🇩 দ্রুত দুর্যোগ Alert চালু")
    .setContentText("প্রতি ১ মিনিটে ভূমিকম্প, ৫ মিনিটে ঘূর্ণিঝড়/বন্যা যাচাই হচ্ছে")
    .setContentIntent(pi).setOngoing(true)
+   .setPriority(Notification.PRIORITY_MIN)
+   .setVisibility(Notification.VISIBILITY_SECRET)
+   .setShowWhen(false).setOnlyAlertOnce(true)
    .addAction(new Notification.Action.Builder(null,"বন্ধ করুন",spi).build())
    .build();}
  private void loop(){

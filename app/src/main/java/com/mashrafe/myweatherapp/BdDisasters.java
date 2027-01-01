@@ -98,16 +98,31 @@ public class BdDisasters{
   *  string, or null on failure (old cache stays). A 304 returns the
   *  existing cache unchanged. */
  public static String fetchGdacs(Context ctx){
+  // Main feed first, then the bare-domain mirror, then the much
+  // smaller 24-hour feed — a slow mobile connection often timed
+  // out on the full feed with no retry, leaving "তথ্য আনা যায়নি".
+  String[] urls={"https://www.gdacs.org/xml/rss.xml",
+   "https://gdacs.org/xml/rss.xml",
+   "https://www.gdacs.org/xml/rss_24h.xml"};
+  for(int attempt=0;attempt<urls.length;attempt++){
+   String r=fetchGdacsUrl(ctx,urls[attempt],attempt==0);
+   if(r!=null)return r;
+   try{Thread.sleep(1500);}catch(Exception ignored){}}
+  return null; // old cache stays; UI keeps showing it with its time
+ }
+ private static String fetchGdacsUrl(Context ctx,String url,
+   boolean conditional){
   SharedPreferences p=ctx.getSharedPreferences("w",0);
   HttpURLConnection c=null;
   try{
-   c=(HttpURLConnection)new URL("https://www.gdacs.org/xml/rss.xml")
-    .openConnection();
-   c.setConnectTimeout(8000);c.setReadTimeout(12000);
+   c=(HttpURLConnection)new URL(url).openConnection();
+   c.setConnectTimeout(15000);c.setReadTimeout(30000);
    c.setRequestProperty("User-Agent","MyWeatherApp");
-   String etag=p.getString("gdacs_etag",""),lm=p.getString("gdacs_lastmod","");
-   if(!etag.isEmpty())c.setRequestProperty("If-None-Match",etag);
-   if(!lm.isEmpty())c.setRequestProperty("If-Modified-Since",lm);
+   if(conditional){
+    String etag=p.getString("gdacs_etag",""),
+     lm=p.getString("gdacs_lastmod","");
+    if(!etag.isEmpty())c.setRequestProperty("If-None-Match",etag);
+    if(!lm.isEmpty())c.setRequestProperty("If-Modified-Since",lm);}
    int code=c.getResponseCode();
    if(code==304){
     p.edit().putLong("gdacs_checked_at",System.currentTimeMillis()).apply();
@@ -127,9 +142,10 @@ public class BdDisasters{
     .putString("gdacs_cache",cache)
     .putLong("gdacs_at",System.currentTimeMillis())
     .putLong("gdacs_checked_at",System.currentTimeMillis());
-   String ne=c.getHeaderField("ETag"),nl=c.getHeaderField("Last-Modified");
-   if(ne!=null)e.putString("gdacs_etag",ne);
-   if(nl!=null)e.putString("gdacs_lastmod",nl);
+   if(conditional){
+    String ne=c.getHeaderField("ETag"),nl=c.getHeaderField("Last-Modified");
+    if(ne!=null)e.putString("gdacs_etag",ne);
+    if(nl!=null)e.putString("gdacs_lastmod",nl);}
    e.apply();
    notifyGdacs(ctx,rows);
    return cache;
