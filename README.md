@@ -12,3 +12,7 @@ No account needed. Places search works in Bangla and English.
 Settings, favourites and recent places back up automatically every day at
 9:00 pm (Asia/Dhaka) to a File Manager or Google Drive folder chosen once,
 with Change Folder, Refresh and Yes/No restore in Settings.
+The backup is a single file (MyWeatherApp-backup.json) overwritten
+in place each time, holding the previous good backup and the newest
+one as two checksum-protected slots; old timestamped backup files
+still restore and are cleaned up once after migration.

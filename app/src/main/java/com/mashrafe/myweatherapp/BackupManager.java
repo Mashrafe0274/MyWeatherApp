@@ -6,17 +6,26 @@ import java.text.SimpleDateFormat;import java.util.*;
 
 /** Folder backup (Storage Access Framework): the user picks a File
  *  Manager or Google Drive folder once and grants persistable
- *  permission; after that the app writes MyWeatherApp-backup.json
- *  there every day at 9:00 pm Asia/Dhaka, even when closed, with no
- *  notification. The file carries a SHA-256 checksum and is fully
- *  validated before anything is restored, so a corrupt backup can
- *  never overwrite good settings. */
+ *  permission; after that the app overwrites ONE single file,
+ *  MyWeatherApp-backup.json, there every day at 9:00 pm Asia/Dhaka
+ *  (and on manual backup), even when closed, with no notification.
+ *  No new timestamped file is created and nothing is deleted on
+ *  each backup, so Google Drive does not keep showing upload
+ *  notifications for new files. Inside that one file are two
+ *  checksum-protected slots (one JSON envelope per line): the
+ *  previous good backup first, then the newest. The new data is
+ *  fully validated in memory before the file is touched, and if a
+ *  write is cut short or the newest slot is corrupt, the previous
+ *  slot in the same file is still restorable. Old timestamped
+ *  backup files from earlier versions still restore (migration);
+ *  they are cleaned up once, only after the single file is
+ *  verified to hold the newest backup. */
 public class BackupManager{
  static final String FILE="MyWeatherApp-backup.json";
  static final String TMP="MyWeatherApp-backup.json.tmp";
  static final String PREV="MyWeatherApp-backup.prev.json";
  static final String ACTION="com.mashrafe.myweatherapp.BACKUP_9PM";
- static final int MAX_BYTES=1024*1024;
+ static final int MAX_BYTES=2*1024*1024; // two slots in one file
  static final Object LOCK=new Object();
  static final String[] STR_KEYS={"theme","wind_unit","rain_unit","press_unit"};
  static final String[] BOOL_KEYS={"fahrenheit","notif","autoupd","alert_rain",
@@ -29,7 +38,7 @@ public class BackupManager{
   long lastAt=0,fileAt=0;}
  public static class Parsed{
   JSONObject data;long exportedAt=0;String place="";int favCount=0,recentCount=0;
-  boolean legacy=false,fromPrev=false;}
+  boolean legacy=false,fromPrev=false;String checksum="";}
 
  static SharedPreferences prefs(Context c){return c.getSharedPreferences("w",0);}
  static Uri treeUri(Context c){
@@ -96,10 +105,76 @@ public class BackupManager{
   o.put("app","MyWeatherApp");o.put("format",2);
   o.put("checksum",sha256(inner));o.put("data",inner);
   return o.toString(2);}
+ /** One slot = one compact format-2 envelope on a single line. */
+ static String envelopeLine(JSONObject data)throws Exception{
+  String inner=data.toString();
+  JSONObject o=new JSONObject();
+  o.put("app","MyWeatherApp");o.put("format",2);
+  o.put("checksum",sha256(inner));o.put("data",inner);
+  return o.toString();}
+ static final String DUAL_HEADER=
+  "{\"app\":\"MyWeatherApp\",\"format\":3,\"kind\":\"dual-slot\"}";
+ /** Single-file content: header, previous good slot, newest slot.
+  *  Previous first, so even a write cut short after truncation
+  *  leaves the previous good backup complete and restorable. */
+ static String dualText(String prevSlot,String newSlot){
+  StringBuilder b=new StringBuilder(DUAL_HEADER);
+  if(prevSlot!=null&&!prevSlot.isEmpty())b.append("\n").append(prevSlot);
+  if(newSlot!=null&&!newSlot.isEmpty())b.append("\n").append(newSlot);
+  return b.append("\n").toString();}
  /** Parse + fully validate. Throws on anything corrupt; nothing is
   *  applied unless this returns. Legacy v1 export files (no
   *  checksum envelope) are accepted but held to the same checks. */
  public static Parsed parseAndValidate(String text)throws Exception{
+  if(text==null||text.length()>MAX_BYTES)throw new Exception("bad size");
+  String t=text.trim();
+  if(t.isEmpty())throw new Exception("empty");
+  if(isDualText(t))return parseDual(t);
+  try{return parseSingle(t);}
+  catch(Exception e){
+   // Not a single JSON document: maybe dual-slot lines without a
+   // readable header (partial write). Any valid slot still counts.
+   try{return parseDual(t);}catch(Exception ignored){throw e;}}}
+ static boolean isDualText(String t){
+  int nl=t.indexOf('\n');
+  String first=(nl<0?t:t.substring(0,nl)).trim();
+  return first.contains("\"format\":3")||first.contains("\"format\": 3");}
+ /** Dual-slot file: one envelope per line. The last valid slot is
+  *  the newest backup; if the last slot line is corrupt/truncated
+  *  the previous slot is returned with fromPrev set. */
+ static Parsed parseDual(String t)throws Exception{
+  Parsed chosen=null;boolean lastSlotValid=false;int slots=0;
+  for(String line:t.split("\n")){
+   String l=line.trim();
+   if(l.isEmpty())continue;
+   try{JSONObject o=new JSONObject(l);
+    if(o.optInt("format",0)==3&&!o.has("data"))continue; // header
+   }catch(Exception ignored){}
+   slots++;
+   try{chosen=parseSingle(l);lastSlotValid=true;}
+   catch(Exception corrupt){lastSlotValid=false;}}
+  if(chosen==null||slots==0)throw new Exception("no valid slot");
+  chosen.fromPrev=!lastSlotValid;
+  return chosen;}
+ /** Valid slot envelope strings in file order (normalized to
+  *  format 2), for carrying the previous good backup forward. */
+ static List<String> validSlots(String text){
+  List<String> out=new ArrayList<>();
+  if(text==null)return out;
+  String t=text.trim();
+  if(isDualText(t)||t.contains("\n")){
+   for(String line:t.split("\n")){
+    String l=line.trim();
+    if(l.isEmpty())continue;
+    try{JSONObject o=new JSONObject(l);
+     if(o.optInt("format",0)==3&&!o.has("data"))continue;
+     parseSingle(l);out.add(l);}
+    catch(Exception ignored){}}
+   if(!out.isEmpty()||isDualText(t))return out;}
+  try{out.add(envelopeLine(parseSingle(t).data));}
+  catch(Exception ignored){}
+  return out;}
+ static Parsed parseSingle(String text)throws Exception{
   if(text==null||text.length()>MAX_BYTES)throw new Exception("bad size");
   JSONObject o=new JSONObject(text);
   Parsed r=new Parsed();JSONObject d;
@@ -111,9 +186,12 @@ public class BackupManager{
     throw new Exception("bad envelope");
    if(!sha256((String)data).equalsIgnoreCase((String)sum))
     throw new Exception("checksum mismatch");
+   r.checksum=((String)sum).toLowerCase(Locale.ENGLISH);
    d=new JSONObject((String)data);
   }else{d=o;r.legacy=true;}
   if(!"MyWeatherApp".equals(d.optString("app")))throw new Exception("bad app");
+  if(!d.has("place")&&!d.has("settings")&&!d.has("fav"))
+   throw new Exception("empty backup");
   if(d.has("place")){
    Object v=d.get("place");
    if(!(v instanceof String)||((String)v).length()>200)
@@ -243,8 +321,8 @@ public class BackupManager{
   try{if(doc!=null)DocumentsContract.deleteDocument(c.getContentResolver(),doc);}
   catch(Exception ignored){}}
 
- /** All backup files in the folder, newest first:
-  *  timestamped files (current scheme), then legacy FILE, PREV.
+ /** All backup files in the folder: the single FILE first, then
+  *  old timestamped files (newest first), then legacy PREV.
   *  Each entry {docUri, name, lastModified}. */
  static List<Object[]> listBackups(Context c,Uri tree){
   List<Object[]> out=new ArrayList<>();
@@ -268,19 +346,64 @@ public class BackupManager{
   finally{if(cur!=null)cur.close();}
   out.sort((a,b)->{
    String na=(String)a[1],nb=(String)b[1];
-   int ra=na.equals(FILE)?1:na.equals(PREV)?2:0;
-   int rb=nb.equals(FILE)?1:nb.equals(PREV)?2:0;
+   int ra=na.equals(FILE)?0:na.equals(PREV)?2:1;
+   int rb=nb.equals(FILE)?0:nb.equals(PREV)?2:1;
    if(ra!=rb)return ra-rb;
    return nb.compareTo(na);});
   return out;}
- /** Write the backup now, Drive-safely: a brand-new timestamped
-  *  file is written directly (no temp file / rename / instant
-  *  read-back — Google Drive's provider uploads asynchronously,
-  *  so those fail there even though the write itself works).
-  *  The previous backups are never touched by the write; old ones
-  *  are pruned only after the new file is verified readable, so
-  *  a corrupt new backup can never destroy the last good one.
-  *  Silent: never posts a notification. */
+ static String docName(Context c,Uri doc){
+  Cursor cur=null;
+  try{cur=c.getContentResolver().query(doc,new String[]{
+    DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null);
+   if(cur!=null&&cur.moveToFirst()&&cur.getString(0)!=null)
+    return cur.getString(0);
+  }catch(Exception ignored){}
+  finally{if(cur!=null)cur.close();}
+  return "";}
+ /** One-time migration cleanup, only after the single file is
+  *  verified to hold the newest backup: remove old timestamped /
+  *  PREV / TMP files and any duplicate FILE, leaving exactly one
+  *  backup file. Never runs on a normal backup (nothing to remove
+  *  once migrated), so there is no create/delete churn. */
+ static void pruneLegacy(Context c,Uri tree,Uri keep){
+  Cursor cur=null;
+  try{Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
+     tree,DocumentsContract.getTreeDocumentId(tree));
+   cur=c.getContentResolver().query(children,new String[]{
+    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+    DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null);
+   if(cur==null)return;
+   List<Uri> kill=new ArrayList<>();
+   while(cur.moveToNext()){
+    String name=cur.getString(1);
+    if(name==null)continue;
+    Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,cur.getString(0));
+    boolean stamped=name.startsWith("MyWeatherApp-backup-")
+     &&name.endsWith(".json");
+    if(stamped||name.equals(PREV)||name.equals(TMP)
+      ||(name.equals(FILE)&&!doc.equals(keep)))kill.add(doc);}
+   for(Uri d:kill)deleteQuiet(c,d);
+  }catch(Exception ignored){}
+  finally{if(cur!=null)cur.close();}}
+ static boolean containsChecksum(String text,String sum){
+  for(String slot:validSlots(text)){
+   try{if(sum.equals(parseSingle(slot).checksum))return true;}
+   catch(Exception ignored){}}
+  return false;}
+ /** Write the backup now into the ONE single file, overwriting it
+  *  in place: no new timestamped file, no delete, so Drive does
+  *  not keep notifying about new uploads. Safety order:
+  *  1) new data built + fully validated in memory first;
+  *  2) previous good slot read from the single file (or, during
+  *     migration, from the newest old timestamped file) and put
+  *     FIRST in the new content, newest slot after it, the whole
+  *     content validated in memory before the file is touched;
+  *  3) same document overwritten; read back with retries (Drive
+  *     uploads asynchronously, so read-back may lag);
+  *  4) old files pruned once only after verification.
+  *  If the write throws, the previous good slot is written back
+  *  so it stays restorable; old files are never touched on
+  *  failure. Silent: never posts a notification. */
  public static boolean performBackup(Context c){
   synchronized(LOCK){
    SharedPreferences p=prefs(c);
@@ -290,56 +413,99 @@ public class BackupManager{
     p.edit().putBoolean("backup_last_ok",false)
      .putString("backup_error","permission").apply();
     return false;}
+   Uri doc=null;String prevSlot=null;
    try{
-    String text=envelope(buildData(c));
-    parseAndValidate(text); // never write an invalid envelope
-    Uri treeDoc=DocumentsContract.buildDocumentUriUsingTree(
-     tree,DocumentsContract.getTreeDocumentId(tree));
-    SimpleDateFormat f=new SimpleDateFormat(
-     "yyyyMMdd-HHmmss",Locale.ENGLISH);
-    f.setTimeZone(TimeZone.getTimeZone("Asia/Dhaka"));
-    String name="MyWeatherApp-backup-"+f.format(new Date())+".json";
-    Uri doc=DocumentsContract.createDocument(
-     c.getContentResolver(),treeDoc,"application/json",name);
-    if(doc==null)throw new Exception("create failed");
-    writeDoc(c,doc,text);
+    String newSlot=envelopeLine(buildData(c));
+    Parsed newParsed=parseAndValidate(newSlot); // validate BEFORE touching file
+    Uri fileDoc=null;String fileSlot=null;long fileAt=0;
+    String legacySlot=null;long legacyAt=-1;
+    for(Object[]e:listBackups(c,tree)){
+     String name=(String)e[1];
+     if(name.equals(FILE)&&fileDoc==null)fileDoc=(Uri)e[0];
+     List<String> slots;
+     try{slots=validSlots(readUri(c,(Uri)e[0]));}
+     catch(Exception unreadable){continue;}
+     if(slots.isEmpty())continue;
+     String last=slots.get(slots.size()-1);
+     long at;
+     try{at=parseSingle(last).exportedAt;}catch(Exception ex){continue;}
+     if(name.equals(FILE)){
+      if(fileSlot==null||at>fileAt){fileSlot=last;fileAt=at;}
+     }else if(at>legacyAt){legacySlot=last;legacyAt=at;}}
+    // Previous good = newest valid slot anywhere (single file or,
+    // during migration, an old timestamped file).
+    prevSlot=(legacySlot!=null&&legacyAt>fileAt)?legacySlot:fileSlot;
+    boolean fileAlreadyGood=fileSlot!=null&&fileAt>=legacyAt;
+    String text=dualText(prevSlot,newSlot);
+    Parsed composed=parseAndValidate(text); // whole file validated in memory
+    if(!newParsed.checksum.equals(composed.checksum))
+     throw new Exception("compose mismatch");
+    doc=fileDoc;
+    if(doc==null){
+     Uri treeDoc=DocumentsContract.buildDocumentUriUsingTree(
+      tree,DocumentsContract.getTreeDocumentId(tree));
+     doc=DocumentsContract.createDocument(
+      c.getContentResolver(),treeDoc,"application/json",FILE);
+     if(doc==null)throw new Exception("create failed");
+     String made=docName(c,doc);
+     if(!made.isEmpty()&&!FILE.equals(made)){
+      deleteQuiet(c,doc);doc=null; // name clash: keep single-file rule
+      throw new Exception("name clash");}}
+    writeDoc(c,doc,text); // overwrite the same file in place
     // Verify with retries: Drive may need a moment before the
-    // just-written bytes are readable.
-    boolean verified=false;
+    // just-written bytes are readable. A stale-but-valid read-back
+    // (previous content) is not corruption and never triggers a
+    // rollback write; the previous slot + any old files remain
+    // restorable either way, and pruning waits for verification.
+    boolean verified=false;boolean readCorrupt=false;
     for(int i=0;i<6&&!verified;i++){
-     try{parseAndValidate(readUri(c,doc));verified=true;}
-     catch(Exception e){
+     try{String back=readUri(c,doc);
+      if(containsChecksum(back,newParsed.checksum))verified=true;
+      else{parseAndValidate(back);readCorrupt=false;}
+     }catch(Exception e){readCorrupt=true;}
+     if(!verified&&i<5){
       try{Thread.sleep(1500);}catch(Exception ignored){}}}
+    if(!verified&&readCorrupt
+      &&!"Google Drive".equals(kindOf(tree))&&prevSlot!=null){
+     // Local folder read-back is authoritative: the stored file
+     // really is corrupt, so restore the previous good slot.
+     try{writeDoc(c,doc,dualText(prevSlot,null));
+      parseAndValidate(readUri(c,doc));}catch(Exception ignored){}
+     throw new Exception("verify failed");}
+    if(verified||fileAlreadyGood)pruneLegacy(c,tree,doc);
     p.edit().putLong("backup_last_at",System.currentTimeMillis())
      .putBoolean("backup_last_ok",true).putString("backup_error","").apply();
-    if(verified){
-     // Keep the newest two timestamped backups; prune the rest.
-     // Legacy FILE/PREV are left alone (user's old backups).
-     int kept=0;
-     for(Object[]e:listBackups(c,tree)){
-      String n=(String)e[1];
-      if(n.equals(FILE)||n.equals(PREV))continue;
-      if(++kept>2)deleteQuiet(c,(Uri)e[0]);}}
     return true;
    }catch(Exception e){
+    // Write/verify failed: put the previous good slot back into
+    // the same file so it stays restorable. Old timestamped files
+    // were not touched, so Restore can also fall back to them.
+    if(doc!=null&&prevSlot!=null){
+     try{writeDoc(c,doc,dualText(prevSlot,null));}
+     catch(Exception ignored){}}
     p.edit().putBoolean("backup_last_ok",false)
      .putString("backup_error",String.valueOf(e.getMessage())).apply();
     return false;}}}
- /** Read + validate the newest usable folder backup (newest
-  *  timestamped first, then legacy files) without applying it.
-  *  A corrupt newest file falls back to the previous good one. */
+ /** Read + validate the newest usable folder backup without
+  *  applying it: the single file's newest valid slot, or an old
+  *  timestamped/legacy file during migration, whichever backup is
+  *  newest. A corrupt newest source falls back to the previous
+  *  good one (fromPrev). */
  public static Parsed readFolderBackup(Context c)throws Exception{
   Uri tree=treeUri(c);
   if(tree==null)throw new Exception("no folder");
   if(!permissionOk(c,tree))throw new Exception("permission");
   List<Object[]> files=listBackups(c,tree);
   if(files.isEmpty())throw new Exception("no file");
-  boolean first=true;
+  Parsed best=null;boolean failedBeforeBest=false,failed=false;
   for(Object[]e:files){
    try{Parsed r=parseAndValidate(readUri(c,(Uri)e[0]));
-    r.fromPrev=!first;return r;}
-   catch(Exception corrupt){first=false;}}
-  throw new Exception("corrupt");}
+    if(best==null||r.exportedAt>best.exportedAt){
+     best=r;failedBeforeBest=failed;}
+   }catch(Exception corrupt){failed=true;}}
+  if(best==null)throw new Exception("corrupt");
+  if(failedBeforeBest)best.fromPrev=true;
+  return best;}
  /** Light status from prefs (UI thread) or deep status that also
   *  checks the file in the folder (background thread only). */
  public static Info status(Context c,boolean deep){
