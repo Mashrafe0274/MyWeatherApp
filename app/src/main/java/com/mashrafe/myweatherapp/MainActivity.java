@@ -1662,7 +1662,7 @@ public class MainActivity extends Activity{
   a.addView(row("⭐",GOLD,"সব Feature","App-এ যা যা আছে একসাথে দেখুন",
    chevron(),v->allFeatures()));
   a.addView(row("👨‍💻",0xFFEC4899,"Developer Info",
-   "Developer ও আমার অন্য ৮টি App",chevron(),v->goPage(6)));
+   "Developer ও আমার অন্য ৯টি App দুই column-এ",chevron(),v->goPage(6)));
   a.addView(row("🛡️",0xFF059669,"Privacy","আপনার তথ্য কোথায় থাকে",
    chevron(),v->dialog("🛡️",0xFF059669,"Privacy",
     "আপনার favourite, recent ও settings এই ফোনে থাকে, আর backup চালু থাকলে আপনার বেছে দেওয়া File Manager/Google Drive folder-এও save হয়। আবহাওয়ার জন্য Open-Meteo-তে জায়গার coordinates, জায়গা search-এ আপনার লেখা নাম, ভূমিকম্পের জন্য USGS, দুর্যোগের জন্য GDACS ও বাংলাদেশের ৮ বিভাগীয় শহরের পূর্বাভাসের জন্য Open-Meteo-তে request যায়। Update যাচাইয়ে GitHub-এ request যায়। কোনো account বা personal তথ্য পাঠানো হয় না।")));
@@ -1962,7 +1962,7 @@ public class MainActivity extends Activity{
    {"💾",0xFF0F766E,"Backup","File Manager/Google Drive folder-এ প্রতিদিন রাত ৯টায় auto backup, Change/Refresh/Restore",4},
    {"📴",0xFF94A3B8,"Offline","শেষ save করা আবহাওয়া ও ভূমিকম্পের তালিকা, পুরোনো হলে সতর্কতা",0},
    {"🔄",0xFF059669,"Update","নতুন version এলে popup ও notification, app-এর ভিতরেই download/install",4},
-   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৮টি App — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
+   {"📱",0xFFEC4899,"আমার অন্য App","Developer Info-তে অন্য ৯টি App দুই column-এ — আসল logo, নাম ও Open Now/Play Now buttonসহ serial অনুযায়ী",6}};
   final AlertDialog[] holder=new AlertDialog[1];
   for(Object[]x:feats)body.addView(row((String)x[0],(Integer)x[1],(String)x[2],(String)x[3],
    chevron(),v->{if(holder[0]!=null)holder[0].dismiss();
@@ -1976,17 +1976,17 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(8),0,0);body.addView(ok,lp);
   holder[0]=styledDialog(emoji,color,title,body);}
 
- /** Cross-promotion card: actual app logo (rounded, prominent) with a small
-  *  serial badge overlaid, name, tagline and Open Now/Play Now button. */
+ /** Cross-promotion card for the two-column More Apps grid: actual
+  *  app logo with a small gold serial badge, name, one-line Bangla
+  *  description and Open Now/Play Now button. */
  LinearLayout promoCard(String serial,String name,String line,String button,int logoRes,String url){
   LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);
-  c.setBackground(glass(18));c.setPadding(dp(12),dp(12),dp(12),dp(12));
-  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(4),0,dp(4));c.setLayoutParams(lp);
+  c.setGravity(Gravity.CENTER_HORIZONTAL);
+  c.setBackground(glass(18));c.setPadding(dp(10),dp(12),dp(10),dp(10));
   c.setContentDescription(name+" — "+line+" — "+button);
-  LinearLayout top=new LinearLayout(this);top.setOrientation(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);
   FrameLayout logoWrap=new FrameLayout(this);
-  LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(dp(58),dp(58));llp.setMargins(0,0,dp(12),0);
-  logoWrap.setLayoutParams(llp);
+  LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(dp(58),dp(58));
+  llp.gravity=Gravity.CENTER_HORIZONTAL;logoWrap.setLayoutParams(llp);
   ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
   GradientDrawable logoBg=new GradientDrawable();logoBg.setColor(isLight?0xFFDFF3FF:0xFF0B2B4A);
   logoBg.setCornerRadius(dp(14));logoBg.setStroke(dp(1),STROKE);logo.setBackground(logoBg);logo.setClipToOutline(true);
@@ -1996,21 +1996,35 @@ public class MainActivity extends Activity{
   TextView ser=tv(serial,10,0xFF2A1A00,true);ser.setGravity(Gravity.CENTER);
   GradientDrawable badgeBg=new GradientDrawable();badgeBg.setShape(GradientDrawable.OVAL);
   badgeBg.setColor(GOLD);badgeBg.setStroke(dp(1),isLight?0xFFFFFFFF:0xFF0B2B4A);ser.setBackground(badgeBg);
-  FrameLayout.LayoutParams blp=new FrameLayout.LayoutParams(dp(20),dp(20));
-  blp.gravity=Gravity.TOP|Gravity.START;blp.setMargins(dp(-4),dp(-4),0,0);
-  logoWrap.setClipChildren(false);logoWrap.addView(ser,blp);top.setClipChildren(false);c.setClipChildren(false);top.addView(logoWrap);
-  LinearLayout texts=new LinearLayout(this);texts.setOrientation(LinearLayout.VERTICAL);
-  TextView nm=tv(name,16,TEXT,true);nm.setSingleLine(false);texts.addView(nm);
-  TextView ln=tv(line,13,MUTED,false);ln.setSingleLine(false);texts.addView(ln);
-  top.addView(texts,new LinearLayout.LayoutParams(0,-2,1));c.addView(top);
+  FrameLayout.LayoutParams blp=new FrameLayout.LayoutParams(dp(22),dp(22));
+  blp.gravity=Gravity.TOP|Gravity.START;blp.setMargins(dp(-5),dp(-5),0,0);
+  logoWrap.setClipChildren(false);logoWrap.addView(ser,blp);c.setClipChildren(false);c.addView(logoWrap);
+  TextView nm=tv(name,15,TEXT,true);nm.setGravity(Gravity.CENTER);
+  nm.setMaxLines(2);nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+  nm.setPadding(0,dp(8),0,0);c.addView(nm);
+  TextView ln=tv(line,12,MUTED,false);ln.setGravity(Gravity.CENTER);
+  ln.setMaxLines(3);ln.setEllipsize(android.text.TextUtils.TruncateAt.END);
+  ln.setPadding(0,dp(2),0,0);c.addView(ln);
+  View spacer=new View(this);
+  spacer.setLayoutParams(new LinearLayout.LayoutParams(-1,0,1f));c.addView(spacer);
   Button open=btn(button,button.equals("Play Now"));
-  open.setMinHeight(dp(48));
-  LinearLayout.LayoutParams olp=new LinearLayout.LayoutParams(-1,-2);olp.setMargins(0,dp(10),0,0);
+  open.setMinHeight(dp(44));
+  LinearLayout.LayoutParams olp=new LinearLayout.LayoutParams(-1,dp(44));olp.setMargins(0,dp(10),0,0);
   open.setLayoutParams(olp);
   View.OnClickListener go=v->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}
    catch(Exception e){toast("Download link খোলা যায়নি");}};
   open.setOnClickListener(go);c.setClickable(true);c.setOnClickListener(go);
   c.addView(open);return c;}
+ void promoRow(LinearLayout parent,LinearLayout left,LinearLayout right){
+  LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);
+  r.setGravity(Gravity.TOP);
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1f);
+  lp.setMargins(0,dp(4),dp(4),dp(4));lp.gravity=Gravity.FILL_VERTICAL;
+  parent.addView(r);r.addView(left,lp);
+  if(right!=null){LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(0,-2,1f);
+   rp.setMargins(dp(4),dp(4),0,dp(4));rp.gravity=Gravity.FILL_VERTICAL;
+   r.addView(right,rp);}
+  else r.addView(new View(this),new LinearLayout.LayoutParams(0,-2,1f));}
  void developer(){
   LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setGravity(Gravity.CENTER_HORIZONTAL);
   l.setBackground(grad(isLight?0xFF0B3552:0xFF0B2B4A,isLight?0xFF0E5E63:0xFF0A4A5E,26));l.setElevation(dp(10));
@@ -2036,23 +2050,21 @@ public class MainActivity extends Activity{
   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-2,-2);ap.setMargins(dp(6),0,0,0);chipRow2.addView(ac,ap);
   chips.addView(chipRow2);
   l.addView(chips);content.addView(l);
-  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৮টি app — button চাপলেই latest download খুলবে"));
-  a.addView(promoCard("1","My Strength Builder","You are stronger than the urge.","Open Now",
-   R.drawable.promo_strength_builder,"https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"));
-  a.addView(promoCard("2","My Step Counter","Walk daily, stay healthy.","Open Now",
+  LinearLayout a=card();a.addView(sectionHead("📱",0xFFEC4899,"আমার অন্য App","Serial অনুযায়ী অন্য ৯টি app দুই column-এ — button চাপলেই latest download খুলবে"));
+  promoRow(a,promoCard("1","My Strength Builder","খারাপ অভ্যাস ছাড়তে নিজেকে শক্ত রাখার app","Open Now",
+   R.drawable.promo_strength_builder,"https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"),promoCard("2","My Step Counter","প্রতিদিনের হাঁটা ও স্বাস্থ্য হিসাবের app","Open Now",
    R.drawable.promo_step_counter,"https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk"));
-  a.addView(promoCard("3","My Expense","Track easily, spend wisely.","Open Now",
-   R.drawable.promo_expense,"https://github.com/Mashrafe0274/MyExpense/releases/latest/download/MyExpense.apk"));
-  a.addView(promoCard("4","My Social Tracker","All your social followers in one place.","Open Now",
+  promoRow(a,promoCard("3","My Expense","আয়-খরচ ও সঞ্চয় হিসাব রাখার app","Open Now",
+   R.drawable.promo_expense,"https://github.com/Mashrafe0274/MyExpense/releases/latest/download/MyExpense.apk"),promoCard("4","My Social Tracker","সব social follower এক জায়গায় দেখার app","Open Now",
    R.drawable.promo_social_tracker,"https://github.com/Mashrafe0274/MySocialTracker/releases/latest/download/MySocialTracker.apk"));
-  a.addView(promoCard("5","My Gaming App","Play, win, level up.","Play Now",
-   R.drawable.promo_gaming_app,"https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"));
-  a.addView(promoCard("6","My GK Master","Grow knowledge, be a Master.","Open Now",
+  promoRow(a,promoCard("5","My Gaming App","মজার offline game খেলার app","Play Now",
+   R.drawable.promo_gaming_app,"https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"),promoCard("6","My GK Master","সাধারণ জ্ঞান ও চাকরির MCQ প্রস্তুতির app","Open Now",
    R.drawable.promo_gk_master,"https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"));
-  a.addView(promoCard("8","My Calculator Pro","Fast, exact, professional.","Open Now",
-   R.drawable.promo_calculator_pro,"https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"));
-  a.addView(promoCard("9","My Ramadan","Sehri, Iftar, Quran and duas.","Open Now",
+  promoRow(a,promoCard("8","My Calculator Pro","হিসাব ও নানা দরকারি tool-এর app","Open Now",
+   R.drawable.promo_calculator_pro,"https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"),promoCard("9","My Ramadan","সেহরি-ইফতার, নামাজ, কুরআন ও দোয়ার app","Open Now",
    R.drawable.promo_ramadan,"https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk"));
+  promoRow(a,promoCard("10","My Show Downloader","show-এর episode সহজে download করার app","Open Now",
+   R.drawable.promo_show_downloader,"https://github.com/Mashrafe0274/MyDownloader/releases/latest/download/MyDownloader.apk"),null);
   content.addView(a);}
 
  void manualRefresh(){
